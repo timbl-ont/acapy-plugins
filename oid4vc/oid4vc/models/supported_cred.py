@@ -1,10 +1,11 @@
 """Supported Credential Record."""
 
 import logging
-from typing import Dict, List, Optional
+from typing import Any, Dict, List, Optional
 
 from acapy_agent.messaging.models.base_record import BaseRecord, BaseRecordSchema
 from marshmallow import ValidationError, fields
+from marshmallow.validate import Regexp
 
 LOGGER = logging.getLogger(__name__)
 
@@ -227,6 +228,120 @@ class SupportedCredential(BaseRecord):
 
     # Keep the old name as an alias for call-sites that were written before the rename.
     to_issuer_metadata = metadata
+
+    def credential_type(self) -> tuple[str, Any]:
+        """The credential type this configuration issues, for comparing configurations.
+
+        ``doctype`` (mso_mdoc), ``vct`` (SD-JWT VC) or the W3C ``type`` list
+        (jwt_vc_json); a configuration without one is its own type.
+        """
+        format_data = self.format_data or {}
+        vc_data = self.vc_additional_data or {}
+        if format_data.get("doctype"):
+            return ("doctype", format_data["doctype"])
+        vct = format_data.get("vct") or vc_data.get("vct")
+        if vct:
+            return ("vct", vct)
+        types = vc_data.get("type")
+        if types:
+            return ("type", tuple(sorted(types)) if isinstance(types, list) else types)
+        return ("identifier", self.identifier)
+
+    async def scope_conflict(self, session) -> Optional["SupportedCredential"]:
+        """Return another configuration with this scope but a different type.
+
+        HAIP 1.0 §4.3: each scope value maps to one credential type, so a
+        token's scope names what the wallet may receive. Configurations of the
+        same type (e.g. other algorithms) may share a scope.
+        """
+        if not self.scope:
+            return None
+        for other in await SupportedCredential.query(session):
+            if (
+                other.supported_cred_id != self.supported_cred_id
+                and other.scope == self.scope
+                and other.credential_type() != self.credential_type()
+            ):
+                return other
+        return None
+
+
+# Scopes a token can carry whatever credential it is for: OpenID Connect's
+# standard scopes. Each authorization server provider adds its own
+# (AuthServerProvider.reserved_scopes). A configuration's scope must name only
+# that configuration, or the token scope check would pass for any login.
+RESERVED_SCOPES = frozenset(
+    {"openid", "profile", "email", "address", "phone", "offline_access"}
+)
+
+
+def reserved_scope_error(scope: str) -> str:
+    """Return why a reserved scope can't name a credential configuration."""
+    return (
+        f"scope {scope} is reserved: tokens carry it for any login, "
+        "so it cannot name a credential configuration"
+    )
+
+
+class _ScopeValidator:
+    """One RFC 6749 §3.3 scope-token that is not a reserved scope."""
+
+    _token = Regexp(
+        r"^[\x21\x23-\x5B\x5D-\x7E]+$",
+        error="scope must be a single OAuth scope value (RFC 6749 §3.3)",
+    )
+
+    def __call__(self, value: str) -> str:
+        self._token(value)
+        if value in RESERVED_SCOPES:
+            raise ValidationError(reserved_scope_error(value))
+        return value
+
+
+SCOPE_VALIDATE = _ScopeValidator()
+
+
+def scope_field() -> fields.Str:
+    """``scope`` field for credential configuration requests."""
+    return fields.Str(
+        required=False,
+        validate=SCOPE_VALIDATE,
+        metadata={
+            "description": (
+                "OAuth scope value for this configuration, published in the "
+                "issuer metadata. Wallets request the configuration with it in "
+                "the authorization code flow, which requires it (HAIP 1.0 §4.1). "
+                "Configurations of different credential types cannot share a scope, "
+                "and OpenID Connect's standard scopes (e.g. openid, email) and "
+                "the authorization server's default scopes are reserved."
+            ),
+            "example": "UniversityDegree",
+        },
+    )
+
+
+async def check_scope(
+    session, record: SupportedCredential, reserved: frozenset[str] = frozenset()
+) -> None:
+    """Raise ``ValueError`` if the scope is unusable.
+
+    It must be one scope value, not reserved (``RESERVED_SCOPES``, or
+    ``reserved``: the authorization server's own), and not used by another
+    credential type.
+    """
+    if record.scope is not None:
+        try:
+            SCOPE_VALIDATE(record.scope)
+        except ValidationError as err:
+            raise ValueError(" ".join(err.messages)) from err
+        if record.scope in reserved:
+            raise ValueError(reserved_scope_error(record.scope))
+    conflict = await record.scope_conflict(session)
+    if conflict:
+        raise ValueError(
+            f"scope {record.scope} is already used by {conflict.identifier}, "
+            "a configuration of a different credential type"
+        )
 
 
 class SupportedCredentialSchema(BaseRecordSchema):

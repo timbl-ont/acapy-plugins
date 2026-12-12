@@ -51,7 +51,7 @@ import org.jboss.logging.Logger;
  * (attestation-based client authentication) and bind the token to a DPoP key.
  * It then redeems the code at the plugin and issues a short-lived, DPoP-bound
  * access token for a generic holder user, carrying the exchange's refresh_id,
- * and a long-lived refresh token ({@link OID4VCIPreAuthRefreshTokenProvider}) bound to
+ * and a long-lived refresh token ({@link AcapyOID4VCIRefreshTokenProvider}) bound to
  * the same wallet key.
  * <p>
  * {@code authorization_details} in the request (RFC 9396, OID4VCI 1.0 §5.1.1)
@@ -83,10 +83,10 @@ public class OID4VCIPreAuthGrantType extends OAuth2GrantTypeBase {
     public Response process(Context context) {
         setContext(context);
         unregisteredWalletClientId = null;
-        OID4VCIPreAuthConfig config = OID4VCIPreAuthConfig.of(realm);
+        OID4VCIConfig config = OID4VCIConfig.of(realm);
         if (!config.isComplete()) {
             LOGGER.errorf("Realm '%s' is missing %s / %s", realm.getName(),
-                    OID4VCIPreAuthConfig.REDEEM_URL, OID4VCIPreAuthConfig.CREDENTIAL_ISSUER);
+                    OID4VCIConfig.REDEEM_URL, OID4VCIConfig.CREDENTIAL_ISSUER);
             event.error(Errors.INVALID_REQUEST);
             throw error(OAuthErrorException.SERVER_ERROR, "pre-authorized code grant is not configured",
                     Response.Status.INTERNAL_SERVER_ERROR);
@@ -172,7 +172,7 @@ public class OID4VCIPreAuthGrantType extends OAuth2GrantTypeBase {
         if (unregisteredWalletClientId != null) {
             // Recorded in the refresh token, so the wallet can refresh with the
             // same client_id (OID4VCIRefreshClientHintAuthenticator).
-            clientSessionCtx.setAttribute(OID4VCIPreAuthRefreshTokenProvider.WALLET_CLIENT_ID_ATTR,
+            clientSessionCtx.setAttribute(AcapyOID4VCIRefreshTokenProvider.WALLET_CLIENT_ID_ATTR,
                     unregisteredWalletClientId);
         }
 
@@ -204,7 +204,7 @@ public class OID4VCIPreAuthGrantType extends OAuth2GrantTypeBase {
                 token.exp(cap);
             }
         }
-        // Long-lived refresh token (OID4VCIPreAuthRefreshTokenProvider). A public
+        // Long-lived refresh token (AcapyOID4VCIRefreshTokenProvider). A public
         // client's refresh token must be bound to its DPoP key (RFC 9449 §5);
         // confidential clients (e.g. attestation-based) are bound by Keycloak to
         // their attested key.
@@ -230,6 +230,7 @@ public class OID4VCIPreAuthGrantType extends OAuth2GrantTypeBase {
             return null;
         }
         String reason;
+        session.setAttribute(OID4VCIAuthorizationDetailsProcessor.GRANT_VALIDATION, Boolean.TRUE);
         try {
             new AuthorizationDetailsProcessorManager(session).validateAuthorizationDetail(raw);
             OID4VCIAuthorizationDetail[] details = JsonSerialization.readValue(raw, OID4VCIAuthorizationDetail[].class);
@@ -239,12 +240,14 @@ public class OID4VCIPreAuthGrantType extends OAuth2GrantTypeBase {
             reason = e.getMessage();
         } catch (IOException | RuntimeException e) {
             reason = "authorization_details is not a valid JSON array";
+        } finally {
+            session.removeAttribute(OID4VCIAuthorizationDetailsProcessor.GRANT_VALIDATION);
         }
         event.detail(Details.REASON, reason).error(INVALID_AUTHORIZATION_DETAILS);
         throw error(INVALID_AUTHORIZATION_DETAILS, reason, Response.Status.BAD_REQUEST);
     }
 
-    private void authenticateClient(OID4VCIPreAuthConfig config) {
+    private void authenticateClient(OID4VCIConfig config) {
         // A client "presents credentials" when it sends a wallet attestation or
         // any other client authentication the realm understands. A bare
         // client_id is not a credential.

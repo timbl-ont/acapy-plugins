@@ -14,6 +14,7 @@ from acapy_agent.storage.error import StorageError, StorageNotFoundError
 from aiohttp import web
 from aiohttp_apispec import docs, request_schema, response_schema
 
+from ..config import validate_required_identity_claims
 from ..models.issuer_config import IssuerConfiguration, IssuerConfigurationSchema
 from ..utils import get_wallet_id
 
@@ -50,13 +51,18 @@ async def put_issuer_configuration(request: web.Request) -> web.Response:
     context: AdminRequestContext = request["context"]
     wallet_id = get_wallet_id(context.profile)
     body = await request.json()
+    if body.get("required_identity_claims") is not None:
+        try:
+            validate_required_identity_claims(body["required_identity_claims"])
+        except ValueError as err:
+            raise web.HTTPBadRequest(reason=str(err)) from err
 
     try:
         async with context.session() as session:
             try:
                 record = await IssuerConfiguration.retrieve_by_id(session, wallet_id)
                 # Update existing record fields
-                for field in IssuerConfiguration.ISSUER_ATTRS:
+                for field in IssuerConfiguration.CONFIG_ATTRS:
                     if field in body:
                         setattr(record, field, body[field])
                 await record.save(session, reason="Updated issuer configuration")
@@ -67,7 +73,7 @@ async def put_issuer_configuration(request: web.Request) -> web.Response:
                     new_with_id=True,
                     **{
                         field: body[field]
-                        for field in IssuerConfiguration.ISSUER_ATTRS
+                        for field in IssuerConfiguration.CONFIG_ATTRS
                         if field in body
                     },
                 )

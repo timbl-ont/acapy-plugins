@@ -5,8 +5,8 @@ Mirrors how the reference authorization server authenticates the plugin
 calling backend is an OAuth client of the plugin and proves it with one of
 
 - ``private_key_jwt`` (RFC 7523 §2.2): a JWT assertion signed with the
-  client's key, verified against its JWKS. For Keycloak the default key set is
-  the realm JWKS, so no shared secret is needed.
+  client's key, verified against its JWKS. The provider can default to the
+  authorization server's own JWKS, so no shared secret is needed.
 - ``client_secret_jwt``: the same assertion, HMAC-signed with a shared secret.
 - ``client_secret_post`` (RFC 6749 §2.3.1): ``client_id`` + ``client_secret``
   form parameters.

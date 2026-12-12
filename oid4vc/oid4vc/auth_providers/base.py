@@ -59,7 +59,14 @@ class AuthContext:
 
 
 class AccessTokenResult(JWTVerifyResult):
-    """A validated access token plus the exchange it authorizes."""
+    """A validated access token plus the exchange it authorizes.
+
+    Exactly one of ``exchange_key`` (the exchange ``refresh_id``) and
+    ``issuer_state`` (authorization code grant: the Credential Offer's
+    ``issuer_state``, which the credential endpoint resolves to a
+    ``refresh_id``) is set. ``scopes`` are the scope values the token grants
+    (``AuthServerProvider.granted_scopes``).
+    """
 
     def __init__(
         self,
@@ -67,10 +74,14 @@ class AccessTokenResult(JWTVerifyResult):
         payload: Mapping[str, Any],
         verified: bool,
         exchange_key: str | None = None,
+        issuer_state: str | None = None,
+        scopes: frozenset[str] = frozenset(),
     ):
         """Initialize the result."""
         super().__init__(headers, payload, verified)
         self.exchange_key = exchange_key
+        self.issuer_state = issuer_state
+        self.scopes = scopes
 
 
 class AuthServerProvider:
@@ -83,6 +94,10 @@ class AuthServerProvider:
     #: whether the authorization server redeems plugin-issued pre-authorized
     #: codes through ``POST /oid4vci/pre-auth/redeem``
     supports_redeem: bool = False
+    #: whether Credential Offers may use the authorization code grant: the
+    #: authorization server must put the offer's ``issuer_state`` in its
+    #: access tokens (see ``issuer_state``)
+    supports_authorization_code: bool = False
 
     async def create_pre_authorized_code(
         self,
@@ -110,6 +125,33 @@ class AuthServerProvider:
     def exchange_key(self, ctx: AuthContext, payload: Mapping[str, Any]) -> str | None:
         """Return the exchange ``refresh_id`` a validated token authorizes."""
         return payload.get("sub")
+
+    def issuer_state(self, ctx: AuthContext, payload: Mapping[str, Any]) -> str | None:
+        """Return the Credential Offer ``issuer_state`` a validated token carries.
+
+        Authorization code grant only. When set, it identifies the exchange
+        instead of ``exchange_key``.
+        """
+        return None
+
+    def granted_scopes(
+        self, ctx: AuthContext, payload: Mapping[str, Any]
+    ) -> frozenset[str]:
+        """Return the scope values a validated token grants.
+
+        By default the space-separated ``scope`` claim (RFC 9068 §2.2.3).
+        """
+        scope = payload.get("scope")
+        return frozenset(scope.split()) if isinstance(scope, str) else frozenset()
+
+    def reserved_scopes(self, ctx: AuthContext) -> frozenset[str]:
+        """Return scope values this AS puts in tokens whatever they are for.
+
+        Beyond the standard ones (``RESERVED_SCOPES``), e.g. scopes the AS gives
+        every client by default. A credential configuration's scope can't be
+        one of them, or the token scope check would pass for any login.
+        """
+        return frozenset()
 
     def require_dpop(self, ctx: AuthContext) -> bool:
         """Whether access tokens must be DPoP-bound (``cnf.jkt``)."""

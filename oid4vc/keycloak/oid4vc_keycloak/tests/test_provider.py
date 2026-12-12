@@ -119,6 +119,60 @@ async def test_custom_claim_and_dpop_settings(provider, realm_key):
     assert not provider.require_dpop(ctx)
 
 
+@pytest.mark.asyncio
+async def test_authorization_code_token_carries_issuer_state(provider, ctx, realm_key):
+    """Authorization code tokens name the exchange by issuer_state (K1 mapper)."""
+    assert provider.supports_authorization_code
+    result = await provider.validate_access_token(
+        ctx, _token(realm_key, refresh_id=None, issuer_state="state-1", sub="user-1")
+    )
+    assert provider.issuer_state(ctx, result.payload) == "state-1"
+    assert provider.exchange_key(ctx, result.payload) is None
+    # Pre-authorized tokens carry none.
+    pre_auth = await provider.validate_access_token(ctx, _token(realm_key))
+    assert provider.issuer_state(ctx, pre_auth.payload) is None
+
+
+@pytest.mark.asyncio
+async def test_custom_issuer_state_claim(provider, realm_key):
+    ctx = AuthContext(
+        SimpleNamespace(settings={}),
+        MagicMock(endpoint=ISSUER),
+        {
+            "type": "keycloak",
+            "public_url": REALM,
+            "jwks_uri": JWKS_URI,
+            "issuer_state_claim": "offer_state",
+        },
+    )
+    result = await provider.validate_access_token(
+        ctx, _token(realm_key, refresh_id=None, offer_state="state-2")
+    )
+    assert provider.issuer_state(ctx, result.payload) == "state-2"
+    # The default claim name is not read when another is configured.
+    with pytest.raises(InvalidTokenError):
+        await provider.validate_access_token(
+            ctx, _token(realm_key, refresh_id=None, issuer_state="state-3")
+        )
+
+
+@pytest.mark.parametrize("value", ["", 42, ["state"]])
+def test_issuer_state_must_be_a_string(provider, ctx, value):
+    assert provider.issuer_state(ctx, {"issuer_state": value}) is None
+
+
+def test_reserves_keycloaks_built_in_client_scopes(provider, ctx):
+    reserved = provider.reserved_scopes(ctx)
+    assert {"basic", "roles", "web-origins", "acr"} <= reserved
+    # OpenID Connect's standard scopes are the core's, not Keycloak's
+    assert "openid" not in reserved
+
+
+def test_granted_scopes_from_the_scope_claim(provider, ctx):
+    payload = {"scope": "openid cred_a email"}
+    assert provider.granted_scopes(ctx, payload) == {"openid", "cred_a", "email"}
+
+
 REDEEM_URL = "http://issuer:3001/oid4vci/pre-auth/redeem"
 
 

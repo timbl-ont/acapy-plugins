@@ -284,8 +284,11 @@ async def check_token(
             www_authenticate="DPoP",
         )
 
-    exchange_key = provider.exchange_key(ctx, result.payload)
-    if not exchange_key:
+    # An authorization code token names its exchange by the offer's
+    # issuer_state, which the credential endpoint resolves.
+    issuer_state = provider.issuer_state(ctx, result.payload)
+    exchange_key = None if issuer_state else provider.exchange_key(ctx, result.payload)
+    if not exchange_key and not issuer_state:
         raise oauth_error(
             401,
             "invalid_token",
@@ -293,7 +296,12 @@ async def check_token(
             www_authenticate="Bearer",
         )
     return AccessTokenResult(
-        result.headers, result.payload, True, exchange_key=exchange_key
+        result.headers,
+        result.payload,
+        True,
+        exchange_key=exchange_key,
+        issuer_state=issuer_state,
+        scopes=provider.granted_scopes(ctx, result.payload),
     )
 
 

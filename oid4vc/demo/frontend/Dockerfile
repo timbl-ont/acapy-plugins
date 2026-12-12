@@ -10,6 +10,7 @@ RUN npm install -g nodemon
 
 COPY ./templates .
 COPY ./index.js ./
+COPY ./auth ./auth
 
 COPY ./entrypoint.sh /app/entrypoint.sh
 RUN chmod +x /app/entrypoint.sh

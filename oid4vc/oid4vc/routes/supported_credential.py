@@ -17,7 +17,12 @@ from aiohttp_apispec import (
 )
 from marshmallow import fields
 
-from ..models.supported_cred import SupportedCredential, SupportedCredentialSchema
+from ..auth_providers import resolve_auth_provider
+from ..models.supported_cred import (
+    SupportedCredential,
+    SupportedCredentialSchema,
+    check_scope,
+)
 
 LOGGER = logging.getLogger(__name__)
 
@@ -171,6 +176,21 @@ async def supported_credential_list(request: web.BaseRequest):
         raise web.HTTPBadRequest(reason=str(err)) from err
 
     return web.json_response({"results": results})
+
+
+async def reject_unusable_scope(session, record: SupportedCredential) -> None:
+    """Answer 400 if the record's scope is unusable (see ``check_scope``).
+
+    Reserved scopes include the tenant's authorization server's own.
+    """
+    try:
+        reserved = frozenset()
+        if record.scope is not None:
+            provider, ctx = await resolve_auth_provider(session, session.profile)
+            reserved = provider.reserved_scopes(ctx)
+        await check_scope(session, record, reserved)
+    except ValueError as err:  # AuthServerConfigError is a ValueError
+        raise web.HTTPBadRequest(reason=str(err)) from err
 
 
 class SupportedCredentialMatchSchema(OpenAPISchema):

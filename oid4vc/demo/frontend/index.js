@@ -15,6 +15,8 @@ import { fileURLToPath } from 'url';
 import { dirname } from 'path';
 import { EventEmitter } from 'node:events';
 
+import { authServerModule } from "./auth/index.js";
+
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = dirname(__filename);
 
@@ -73,26 +75,40 @@ const presentationCache = new NodeCache({ stdTTL: 300, checkperiod: 400 });
 
 const API_BASE_URL = process.env.API_BASE_URL || "http://localhost:3001";
 const API_KEY = process.env.API_KEY;
-const AUTHSERVER_NGROK_URL = process.env.AUTHSERVER_NGROK_URL;
-const ADMIN_MANAGE_AUTH_TOKEN = process.env.ADMIN_MANAGE_AUTH_TOKEN;
-const TENANT_SECRET = process.env.TENANT_SECRET;
 
 // Authorization server used by the issuer tenant: "reference" (default, the
 // oid4vc/auth_server, ../demo), "keycloak" (../demo-keycloak) or "builtin".
+// Each has a module in ./auth, which reads its own settings.
 const AUTH_SERVER = (process.env.AUTH_SERVER || "reference").toLowerCase();
-const ISSUER_NGROK_URL = process.env.ISSUER_NGROK_URL;
-const KEYCLOAK_URL = process.env.KEYCLOAK_URL || "http://keycloak:8080";
-const KEYCLOAK_NGROK_URL = process.env.KEYCLOAK_NGROK_URL;
-const KEYCLOAK_ADMIN_USERNAME = process.env.KEYCLOAK_ADMIN_USERNAME || "admin";
-const KEYCLOAK_ADMIN_PASSWORD = process.env.KEYCLOAK_ADMIN_PASSWORD || "admin";
-const KEYCLOAK_REQUIRE_ATTESTATION = process.env.KEYCLOAK_REQUIRE_ATTESTATION === "true";
-const KEYCLOAK_REQUIRE_DPOP = process.env.KEYCLOAK_REQUIRE_DPOP !== "false";
-const KEYCLOAK_WALLET_CLIENT_ID = process.env.KEYCLOAK_WALLET_CLIENT_ID;
-const KEYCLOAK_ATTESTER_JWKS = process.env.KEYCLOAK_ATTESTER_JWKS;
-const KEYCLOAK_ATTESTER_JWKS_URL = process.env.KEYCLOAK_ATTESTER_JWKS_URL;
-const KEYCLOAK_ANONYMOUS_CLIENT_ID = "oid4vci-wallet-public";
-// Lifetime of the DPoP-bound refresh tokens Keycloak issues (seconds, default 1 year).
-const KEYCLOAK_REFRESH_TOKEN_LIFESPAN = process.env.KEYCLOAK_REFRESH_TOKEN_LIFESPAN || "31536000";
+const authServer = authServerModule(AUTH_SERVER);
+// Test holders an authorization code offer can be for; empty when the
+// authorization server module has no authorization code flow.
+const testHolders = authServer.testHolders ? authServer.testHolders() : [];
+
+// The grant of a new offer: the pre-authorized code (default), or the
+// authorization code, where the holder logs in at the authorization server
+// and only the test holder picked on the issue page gets the credential.
+function grantOptions(body) {
+  if (body.grant !== "authorization_code") {
+    return {};
+  }
+  const holder = testHolders.find((h) => h.username === body.holder);
+  if (!holder) {
+    throw new Error(`Unknown test holder: ${body.holder}`);
+  }
+  return { grant: "authorization_code", expected_identity: { email: holder.email } };
+}
+
+// Before an authorization code offer: the authorization server must know the
+// credential configuration's scope.
+async function prepareGrant(grant, registrationId) {
+  if (grant.grant !== "authorization_code") {
+    return;
+  }
+  events.emit(`issuance-${registrationId}`, {type: "message", message: "Authorization code grant: syncing the credential scopes to the authorization server."});
+  await authServer.syncScopes?.(authServerContext);
+  events.emit(`issuance-${registrationId}`, {type: "message", message: `The wallet will send the holder to the authorization server to log in as ${escapeHtml(grant.expected_identity.email)}.`});
+}
 
 // TEST-ONLY mdoc certificates (ISO/IEC 18013-5 Annex B): an IACA root, registered
 // as the trust anchor, and a document signer issued by it, imported with its key
@@ -169,6 +185,7 @@ async function issue_jwt_credential(req, res) {
       credential_signing_alg_values_supported: ["ES256"],
       format: "jwt_vc_json",
       id: "UniversityDegreeCredential",
+      scope: "university_degree",
       proof_types_supported: {
         jwt: {
           proof_signing_alg_values_supported: ["ES256"]
@@ -303,7 +320,9 @@ async function issue_jwt_credential(req, res) {
     did: issuerDID,
     verification_method: issuerDID+"#0",
     supported_cred_id: jwtVcSupportedCredID,
+    ...grantOptions(req.body),
   };
+  await prepareGrant(exchangeCreateOptions, req.body.registrationId);
   events.emit(`issuance-${req.body.registrationId}`, {type: "message", message: "Generating Credential Exchange."});
   events.emit(`issuance-${req.body.registrationId}`, {type: "message", message: `Posting Credential Exchange Creation Request to: ${exchangeCreateUrl}`});
   events.emit(`issuance-${req.body.registrationId}`, {type: "debug-message", message: "Request options", data: exchangeCreateOptions});
@@ -389,6 +408,7 @@ async function issue_sdjwt_credential(req, res) {
     body: JSON.stringify({
       format: "vc+sd-jwt",
       id: "IDCard",
+      scope: "id_card",
       proof_types_supported: {
         jwt: {
           proof_signing_alg_values_supported: [
@@ -597,6 +617,8 @@ async function issue_sdjwt_credential(req, res) {
     }
     exchangeId = exchangeResponse.data.exchange_id;
   } else {
+    Object.assign(exchangeCreateOptions, grantOptions(req.body));
+    await prepareGrant(exchangeCreateOptions, req.body.registrationId);
     const exchangeCreateUrl = `${API_BASE_URL}/oid4vci/exchange/create`;
     events.emit(`issuance-${req.body.registrationId}`, {type: "message", message: "Generating Credential Exchange."});
     events.emit(`issuance-${req.body.registrationId}`, {type: "message", message: `Posting Credential Exchange Creation Request to: ${exchangeCreateUrl}`});
@@ -717,6 +739,7 @@ async function issue_mdoc_credential(req, res) {
     body: JSON.stringify({
       format: "mso_mdoc",
       id: "org.iso.18013.5.1.mDL",
+      scope: "mdl",
       doctype: "org.iso.18013.5.1.mDL",
       signing_key_id: mdocKeyId,
       cryptographic_binding_methods_supported: ["jwk"],
@@ -817,7 +840,9 @@ async function issue_mdoc_credential(req, res) {
         }
       },
       verification_method: issuerDID + "#0",
+      ...grantOptions(req.body),
   };
+  await prepareGrant(exchangeCreateOptions, req.body.registrationId);
 
   events.emit(`issuance-${req.body.registrationId}`, {type: "message", message: "Generating Credential Exchange."});
   events.emit(`issuance-${req.body.registrationId}`, {type: "message", message: `Posting Credential Exchange Creation Request to: ${exchangeCreateUrl}`});
@@ -1393,250 +1418,7 @@ console.log("_______TOKEN________\n\n\n");
 console.log(token);
 
 const WALLET_ID = token.settings["wallet.id"];
-
-// Configure Auth server tenant
-async function initializeAuthServer() {
-  try {
- 
-    const AUTHSERVER="http://auth-server:9000"
-
-    const commonHeaders = {
-      accept: "application/json",
-      "Authorization": "Bearer " + ADMIN_MANAGE_AUTH_TOKEN,
-      "Content-Type": "application/json",
-    };
-
-    // Create tenant
-    const tenantRes = await axios.post(
-      `${AUTHSERVER}/admin/tenants`,
-      {
-        uid: WALLET_ID,
-        name: "tenant1",
-        active: true,
-        notes: "demo tenant"
-      },
-      { headers: commonHeaders }
-    );
-    logger.info(`Tenant created: ${JSON.stringify(tenantRes.data)}`);
-
-    // Create key for tenant
-    const notBefore = new Date();
-    const notAfter = new Date(new Date().setFullYear(new Date().getFullYear() + 1));
-    console.log("Not before:", notBefore.toISOString());
-    console.log("Not after:", notAfter.toISOString());
-    
-
-    const keyRes = await axios.post(
-      `${AUTHSERVER}/admin/tenants/${WALLET_ID}/keys`,
-      {
-        alg: "ES256",
-        not_before: notBefore.toISOString(),
-        not_after: notAfter.toISOString(),
-        status: "active"
-      },
-      { headers: commonHeaders }
-    );
-    logger.info(`Key created: ${JSON.stringify(keyRes.data)}`);
-
-    // Create client for tenant
-    const clientRes = await axios.post(
-      `${AUTHSERVER}/admin/tenants/${WALLET_ID}/clients`,
-      {
-        client_id: "client1",
-        client_auth_method: "client_secret_basic",
-        client_secret: TENANT_SECRET,
-      },
-      { headers: commonHeaders }
-    );
-    logger.info(`Client created: ${JSON.stringify(clientRes.data)}`);
-
-  } catch (err) {
-    // pino ignores extra arguments, so put the details in the message.
-    const status = err?.response?.status ?? "no response";
-    const detail = err?.response?.data ? JSON.stringify(err.response.data) : err.message;
-    logger.error(`Auth server initialization failed (${err?.config?.url ?? "auth server"}, ${status}): ${detail}`);
-  }
-}
-
-// Configure a Keycloak realm for the tenant (AUTH_SERVER=keycloak).
-// One realm per issuer tenant. Keycloak runs the extension in ../keycloak:
-// it authenticates the wallet (optionally with wallet attestation), requires
-// DPoP, and redeems the pre-authorized code on the issuer's admin API.
-const KEYCLOAK_REALM = `oid4vci-${WALLET_ID}`;
-
-async function initializeKeycloak() {
-  try {
-    const tokenRes = await axios.post(
-      `${KEYCLOAK_URL}/realms/master/protocol/openid-connect/token`,
-      new URLSearchParams({
-        grant_type: "password",
-        client_id: "admin-cli",
-        username: KEYCLOAK_ADMIN_USERNAME,
-        password: KEYCLOAK_ADMIN_PASSWORD,
-      }),
-    );
-    const headers = { Authorization: `Bearer ${tokenRes.data.access_token}` };
-
-    const attesterConfigured = Boolean(
-      KEYCLOAK_WALLET_CLIENT_ID && (KEYCLOAK_ATTESTER_JWKS || KEYCLOAK_ATTESTER_JWKS_URL)
-    );
-    if (KEYCLOAK_REQUIRE_ATTESTATION && !attesterConfigured) {
-      logger.warn(
-        "KEYCLOAK_REQUIRE_ATTESTATION=true but no KEYCLOAK_WALLET_CLIENT_ID and " +
-        "KEYCLOAK_ATTESTER_JWKS / KEYCLOAK_ATTESTER_JWKS_URL: all token requests will be rejected"
-      );
-    }
-
-    const realm = {
-      realm: KEYCLOAK_REALM,
-      displayName: `OID4VCI issuer ${WALLET_ID}`,
-      enabled: true,
-      sslRequired: "external",
-      accessTokenLifespan: 300,
-      // Refresh token rotation: each refresh returns a new refresh token and the
-      // previous one stops working.
-      revokeRefreshToken: true,
-      refreshTokenMaxReuse: 0,
-      attributes: {
-        // The issuer's admin API, reached over the compose network.
-        // One endpoint for all tenants: Keycloak's signed client assertion names
-        // the tenant through oid4vci.credential.issuer.
-        "oid4vci.redeem.url": `${API_BASE_URL}/oid4vci/pre-auth/redeem`,
-        "oid4vci.redeem.client.auth": "private_key_jwt",
-        "oid4vci.credential.issuer": `${ISSUER_NGROK_URL}/tenant/${WALLET_ID}`,
-        "oid4vci.require.client.attestation": String(KEYCLOAK_REQUIRE_ATTESTATION),
-        "oid4vci.require.dpop": String(KEYCLOAK_REQUIRE_DPOP),
-        "oid4vci.anonymous.client.id": KEYCLOAK_ANONYMOUS_CLIENT_ID,
-        "oid4vci.holder.username": "oid4vci-holder",
-        "oid4vci.refresh.tokens": "true",
-        "oid4vci.refresh.token.lifespan": String(KEYCLOAK_REFRESH_TOKEN_LIFESPAN),
-      },
-      users: [
-        {
-          username: "oid4vci-holder",
-          enabled: true,
-          email: "oid4vci-holder@invalid.example",
-          emailVerified: true,
-          firstName: "OID4VCI",
-          lastName: "Holder",
-          credentials: [],
-        },
-      ],
-      clients: [
-        {
-          // Wallets that present no client authentication (attestation off).
-          clientId: KEYCLOAK_ANONYMOUS_CLIENT_ID,
-          name: "Wallets without client authentication",
-          enabled: true,
-          protocol: "openid-connect",
-          publicClient: true,
-          standardFlowEnabled: false,
-          implicitFlowEnabled: false,
-          directAccessGrantsEnabled: false,
-          fullScopeAllowed: false,
-          defaultClientScopes: [],
-          optionalClientScopes: [],
-          attributes: {
-            // Public client: its refresh tokens must be DPoP-bound (RFC 9449 §5).
-            "dpop.bound.access.tokens": String(KEYCLOAK_REQUIRE_DPOP),
-          },
-        },
-      ],
-      identityProviders: [],
-    };
-
-    if (attesterConfigured) {
-      // Trust the wallet provider's attester and register its wallet client
-      // with attestation-based client authentication.
-      realm.identityProviders.push({
-        alias: "wallet-attester",
-        displayName: "Wallet attester",
-        providerId: "default-trust",
-        enabled: true,
-        hideOnLogin: true,
-        config: KEYCLOAK_ATTESTER_JWKS_URL
-          ? { useJwksUrl: "true", jwksUrl: KEYCLOAK_ATTESTER_JWKS_URL }
-          : { useJwksUrl: "false", publicKeySignatureVerifier: KEYCLOAK_ATTESTER_JWKS },
-      });
-      realm.clients.push({
-        clientId: KEYCLOAK_WALLET_CLIENT_ID,
-        name: "Wallet (attestation-based client authentication)",
-        enabled: true,
-        protocol: "openid-connect",
-        publicClient: false,
-        clientAuthenticatorType: "attestation-based",
-        standardFlowEnabled: false,
-        implicitFlowEnabled: false,
-        directAccessGrantsEnabled: false,
-        serviceAccountsEnabled: false,
-        fullScopeAllowed: false,
-        defaultClientScopes: [],
-        optionalClientScopes: [],
-        attributes: {
-          attester_trust_idps: "wallet-attester",
-          "dpop.bound.access.tokens": String(KEYCLOAK_REQUIRE_DPOP),
-        },
-      });
-    }
-
-    try {
-      await axios.post(`${KEYCLOAK_URL}/admin/realms`, realm, { headers });
-      logger.info(`Keycloak realm created: ${KEYCLOAK_REALM}`);
-    } catch (err) {
-      if (err?.response?.status === 409) {
-        logger.info(`Keycloak realm already exists: ${KEYCLOAK_REALM}`);
-      } else {
-        throw err;
-      }
-    }
-    await addRefreshClientHint(headers);
-    logger.info(
-      `Keycloak authorization server: ${KEYCLOAK_NGROK_URL}/realms/${KEYCLOAK_REALM} ` +
-      `(wallet attestation ${KEYCLOAK_REQUIRE_ATTESTATION ? "required" : "off"}, ` +
-      `DPoP ${KEYCLOAK_REQUIRE_DPOP ? "required" : "optional"})`
-    );
-  } catch (err) {
-    const detail = err?.response?.data ? JSON.stringify(err.response.data) : err.message;
-    logger.error(`Keycloak initialization failed: ${err?.config?.method?.toUpperCase() || ""} ${err?.config?.url || ""} ${detail}`);
-  }
-}
-
-// Wallets using the anonymous client never learn its client_id, so their
-// refresh requests carry none. The extension's "oid4vci-refresh-client-hint"
-// client authenticator identifies the client from the refresh token; it must
-// run first in the realm's client authentication flow. Keycloak's built-in
-// "clients" flow can't be modified, so copy it, add the hint to the copy and
-// make the copy the realm's client authentication flow.
-const KEYCLOAK_CLIENT_AUTH_FLOW = "clients-oid4vci";
-
-async function addRefreshClientHint(headers) {
-  const realmUrl = `${KEYCLOAK_URL}/admin/realms/${KEYCLOAK_REALM}`;
-  const base = `${realmUrl}/authentication`;
-  const provider = "oid4vci-refresh-client-hint";
-  const flow = encodeURIComponent(KEYCLOAK_CLIENT_AUTH_FLOW);
-
-  const flows = (await axios.get(`${base}/flows`, { headers })).data;
-  if (!flows.some((f) => f.alias === KEYCLOAK_CLIENT_AUTH_FLOW)) {
-    await axios.post(`${base}/flows/clients/copy`, { newName: KEYCLOAK_CLIENT_AUTH_FLOW }, { headers });
-  }
-
-  let executions = (await axios.get(`${base}/flows/${flow}/executions`, { headers })).data;
-  let hint = executions.find((e) => e.providerId === provider);
-  if (!hint) {
-    await axios.post(`${base}/flows/${flow}/executions/execution`, { provider }, { headers });
-    executions = (await axios.get(`${base}/flows/${flow}/executions`, { headers })).data;
-    hint = executions.find((e) => e.providerId === provider);
-  }
-  if (hint.requirement !== "ALTERNATIVE") {
-    await axios.put(`${base}/flows/${flow}/executions`, { ...hint, requirement: "ALTERNATIVE" }, { headers });
-  }
-  for (let i = executions.indexOf(hint); i > 0; i--) {
-    await axios.post(`${base}/executions/${hint.id}/raise-priority`, {}, { headers });
-  }
-
-  await axios.put(realmUrl, { clientAuthenticationFlow: KEYCLOAK_CLIENT_AUTH_FLOW }, { headers });
-  logger.info(`Keycloak client authentication flow: ${KEYCLOAK_CLIENT_AUTH_FLOW} (with ${provider})`);
-}
+const authServerContext = { walletId: WALLET_ID, logger };
 
 // Configure the Issuer to use the use the Auth server and define issuer metadata.
 async function initializeIssuerMetadata() {
@@ -1650,35 +1432,7 @@ async function initializeIssuerMetadata() {
       commonHeaders["X-API-KEY"] = API_KEY;
     }
 
-    const authorizationServers = {
-      reference: [
-        {
-          type: "reference",
-          public_url: `${AUTHSERVER_NGROK_URL}/tenants/${WALLET_ID}`,
-          private_url: `http://auth-server:9001/tenants/${WALLET_ID}`,
-          auth_type: "client_secret_basic",
-          client_credentials: {
-            client_id: "client1",
-            client_secret: TENANT_SECRET
-          }
-        }
-      ],
-      // Keycloak redeems codes on the issuer admin API, authenticated with a
-      // client assertion signed by the realm key (private_key_jwt, the default).
-      keycloak: [
-        {
-          type: "keycloak",
-          public_url: `${KEYCLOAK_NGROK_URL}/realms/${KEYCLOAK_REALM}`,
-          private_url: `${KEYCLOAK_URL}/realms/${KEYCLOAK_REALM}`,
-          require_dpop: KEYCLOAK_REQUIRE_DPOP
-        }
-      ],
-      builtin: [],
-    }[AUTH_SERVER];
-    if (!authorizationServers) {
-      throw new Error(`Unknown AUTH_SERVER '${AUTH_SERVER}' (reference | keycloak | builtin)`);
-    }
-    const payload = { authorization_servers: authorizationServers };
+    const payload = { authorization_servers: authServer.authorizationServers(authServerContext) };
 
     const response = await axios.put(
       `${API_BASE_URL}/oid4vci/issuer/configuration`,
@@ -1763,11 +1517,7 @@ async function initializeMdocSigningKey() {
 }
 
 logger.info(`Authorization server: ${AUTH_SERVER}`);
-if (AUTH_SERVER === "reference") {
-  await initializeAuthServer();
-} else if (AUTH_SERVER === "keycloak") {
-  await initializeKeycloak();
-}
+await authServer.initialize(authServerContext);
 await initializeIssuerMetadata();
 await initializeSigningDid();
 await initializeMdocSigningKey();
@@ -1864,7 +1614,7 @@ app.get("/issue", (req, res) => {
 });
 app.get("/issue/select", (req, res) => {
   console.log(req.query);
-  res.render(`issue/${req.query["credential-type"]}`, {"page": "register", "registrationId": uuidv4(), "lastRefreshId": lastSdJwtRefreshId});
+  res.render(`issue/${req.query["credential-type"]}`, {"page": "register", "registrationId": uuidv4(), "lastRefreshId": lastSdJwtRefreshId, "holders": testHolders});
 });
 
 app.post("/issue", (req, res, next) => {

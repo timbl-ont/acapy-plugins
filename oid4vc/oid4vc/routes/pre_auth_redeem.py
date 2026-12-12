@@ -1,8 +1,8 @@
 """Back-channel pre-authorized code redemption (admin API).
 
 An external authorization server that serves the wallet-facing pre-authorized
-code token request (Keycloak with the OID4VCI extension) calls this endpoint to
-redeem a plugin-issued code. The plugin keeps ownership of the code, the
+code token request (its provider sets ``supports_redeem``) calls this endpoint
+to redeem a plugin-issued code. The plugin keeps ownership of the code, the
 ``tx_code`` and the exchange; the authorization server handles wallet
 authentication and DPoP, and issues the access token.
 
@@ -207,7 +207,7 @@ class PreAuthRedeemResponseSchema(OpenAPISchema):
     tags=["oid4vci"],
     summary="Redeem a pre-authorized code (authorization server back channel)",
     description=(
-        "Called by an external authorization server (e.g. Keycloak) to redeem a "
+        "Called by an external authorization server to redeem a "
         "plugin-issued pre-authorized code. Authenticated by the authorization "
         "server's OAuth client authentication (client_assertion, or client_id + "
         "client_secret), not by admin credentials; the tenant is the one whose "

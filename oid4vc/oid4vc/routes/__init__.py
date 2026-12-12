@@ -47,6 +47,7 @@ from .wallet_provider import (
 from .supported_credential import (
     SupportedCredentialMatchSchema,
     get_supported_credential_by_id,
+    reject_unusable_scope,
     supported_credential_list,
     supported_credential_remove,
 )
@@ -96,6 +97,7 @@ __all__ = [
     # Supported credential
     "SupportedCredentialMatchSchema",
     "supported_cred_is_unique",
+    "reject_unusable_scope",
     "supported_credential_list",
     "get_supported_credential_by_id",
     "supported_credential_remove",
@@ -205,7 +207,7 @@ async def register(app: web.Application):
                 allow_head=False,
             ),
             web.put("/oid4vci/issuer/configuration", put_issuer_configuration),
-            # Back channel for external authorization servers (Keycloak);
+            # Back channel for external authorization servers (supports_redeem);
             # authenticated by OAuth client authentication, not admin credentials.
             web.post("/oid4vci/pre-auth/redeem", redeem_pre_auth_code_route),
             web.post("/oid4vci/wallet-providers", wallet_provider_create),

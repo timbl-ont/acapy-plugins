@@ -21,6 +21,22 @@ class ConfigError(ValueError):
         )
 
 
+def validate_required_identity_claims(value: Any) -> dict[str, Any]:
+    """Return a required identity claims map as a dict, or raise ValueError.
+
+    Claim name to value; null means the controller supplies the value for
+    each exchange (see oid4vc.identity_claims).
+    """
+    if not isinstance(value, dict) or not all(
+        isinstance(claim, str) and claim for claim in value
+    ):
+        raise ValueError(
+            "required_identity_claims must be an object of claim name to value "
+            "(null: the controller supplies the value for each exchange)"
+        )
+    return dict(value)
+
+
 @dataclass
 class Config:
     """Configuration for OID4VCI Plugin."""
@@ -37,11 +53,15 @@ class Config:
     enable_nonce_endpoint: bool = True
     # Plugin-level authorization server configuration, used when the tenant's
     # IssuerConfiguration has no authorization_servers entry. A dict with a
-    # "type" key: "builtin" (default when unset), "reference" or "keycloak".
+    # "type" key: "builtin" (default when unset), "reference" or a type that
+    # another plugin registers.
     auth_server: dict[str, Any] | None = None
     # Failed tx_code attempts allowed per pre-authorized code before the code
     # is locked.
     max_tx_code_attempts: int = 5
+    # Identity claims every authorization code exchange must bind to, for all
+    # tenants (claim name to value; null: the controller supplies the value).
+    required_identity_claims: dict[str, Any] | None = None
 
     @classmethod
     def from_settings(cls, settings: BaseSettings) -> "Config":
@@ -95,6 +115,22 @@ class Config:
         if max_tx_code_attempts < 1:
             raise ConfigError("max_tx_code_attempts", "OID4VCI_MAX_TX_CODE_ATTEMPTS")
 
+        required_claims_raw = plugin_settings.get("required_identity_claims") or getenv(
+            "OID4VCI_REQUIRED_IDENTITY_CLAIMS"
+        )
+        required_identity_claims = None
+        if required_claims_raw:
+            try:
+                required_identity_claims = validate_required_identity_claims(
+                    json.loads(required_claims_raw)
+                    if isinstance(required_claims_raw, str)
+                    else required_claims_raw
+                )
+            except ValueError as err:
+                raise ConfigError(
+                    "required_identity_claims", "OID4VCI_REQUIRED_IDENTITY_CLAIMS"
+                ) from err
+
         if not host:
             raise ConfigError("host", "OID4VCI_HOST")
         if not port:
@@ -128,4 +164,5 @@ class Config:
             enable_nonce_endpoint=enable_nonce_endpoint,
             auth_server=auth_server,
             max_tx_code_attempts=max_tx_code_attempts,
+            required_identity_claims=required_identity_claims,
         )

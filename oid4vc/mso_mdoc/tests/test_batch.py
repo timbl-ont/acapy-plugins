@@ -75,8 +75,11 @@ async def test_real_mdoc_batch_binding_and_native_validity(
     nonce = (await create_nonce(profile, 16, 300)).nonce_value
     response = await _issue_cred_inner(
         context,
-        SimpleNamespace(payload={"sub": ex_record.refresh_id}),
-        ex_record.refresh_id,
+        SimpleNamespace(
+            payload={"sub": ex_record.refresh_id},
+            exchange_key=ex_record.refresh_id,
+            issuer_state=None,
+        ),
         {
             "credential_configuration_id": "example",
             "proofs": {

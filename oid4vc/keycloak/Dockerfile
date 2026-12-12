@@ -1,4 +1,4 @@
-# Keycloak with the ACA-Py OID4VCI pre-authorized code grant extension.
+# Keycloak with the ACA-Py OID4VCI extension.
 # Build context: oid4vc/keycloak
 ARG KEYCLOAK_VERSION=26.8.0
 

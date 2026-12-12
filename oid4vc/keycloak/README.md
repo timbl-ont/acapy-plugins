@@ -2,25 +2,29 @@
 
 This plugin and Keycloak extension enable Keycloak to act as the
 wallet-facing OAuth authorization server for the OID4VC plugin's
-**pre-authorized code flow**. Keycloak checks wallet attestation
-(attestation-based client authentication, "ABCA") and DPoP.
+**pre-authorized code flow** and **authorization code flow**. Keycloak checks
+wallet attestation (attestation-based client authentication, "ABCA") and
+DPoP, and in the authorization code flow also authenticates the holder.
 The plugin stays the Credential Issuer and the resource server, and keeps
-ownership of the offer, the pre-authorized code, the `tx_code` and the
-exchange.
+ownership of the offer, the pre-authorized code, the `tx_code`, the
+credential configurations and the exchange.
 
 Keycloak's experimental digital-credential features (`oid4vc-vci`,
-`oid4vc-vci-preauth-code`) are **not** used. The extension also does not need
-a Keycloak user per holder.
+`oid4vc-vci-preauth-code`) are **not** used. The pre-authorized code flow
+does not need a Keycloak user per holder.
 
 | Path | What |
 |---|---|
-| [`extension/`](extension) | Keycloak extension: a custom grant type for `urn:ietf:params:oauth:grant-type:pre-authorized_code` (Java, Keycloak 26.8.0) |
+| [`extension/`](extension) | Keycloak extension: a custom grant type for `urn:ietf:params:oauth:grant-type:pre-authorized_code`, and what the authorization code flow needs (Java, Keycloak 26.8.0) |
 | [`oid4vc_keycloak/`](oid4vc_keycloak) | ACA-Py plugin that registers the `keycloak` authorization server provider with the OID4VC plugin |
 | [`Dockerfile`](Dockerfile) | Keycloak image with the extension installed and the required features enabled |
 | [`e2e/`](e2e) | End-to-end test: Keycloak + issuer + a scripted wallet |
 | [`../demo-keycloak`](../demo-keycloak/README.md) | The UI demo with Keycloak as its authorization server |
 
 ## How it works
+
+The pre-authorized code flow (for the authorization code flow, see
+[Authorization code flow](#authorization-code-flow)):
 
 ```mermaid
 sequenceDiagram
@@ -82,21 +86,30 @@ cp target/keycloak-oid4vci-pre-auth.jar /opt/keycloak/providers/
 
 Or build the image in [`Dockerfile`](Dockerfile) (`docker build oid4vc/keycloak`).
 
-The extension uses Keycloak's grant type and refresh token SPIs
-(`OAuth2GrantTypeSpi`, `RefreshTokenSpi`), which are **internal** to Keycloak
-and may change between releases. Keep the Keycloak version pinned
+The extension uses Keycloak's grant type, refresh token and admin REST
+extension SPIs (`OAuth2GrantTypeSpi`, `RefreshTokenSpi`,
+`AdminRealmResourceSpi`) and its cluster-aware task scheduler, which are
+**internal** to Keycloak and may change between releases. Keep the Keycloak version pinned
 (`keycloak.version` in `pom.xml`, currently 26.8.0) and re-test on every
 upgrade (see [Integration tests](#integration-tests)). Keycloak logs a warning
 at startup that the SPI is internal; this is expected.
 
-The extension registers four providers:
+The extension registers six providers:
 
 | Class | SPI | Provider id |
 |---|---|---|
 | `OID4VCIPreAuthGrantTypeFactory` | grant type | `urn:ietf:params:oauth:grant-type:pre-authorized_code` |
-| `OID4VCIPreAuthRefreshTokenProviderFactory` | refresh token | `acapy-oid4vci-pre-auth` |
+| `AcapyOID4VCIRefreshTokenProviderFactory` | refresh token | `acapy-oid4vci` |
 | `OID4VCIRefreshClientHintAuthenticator` | client authenticator | `oid4vci-refresh-client-hint` |
 | `OID4VCIAuthorizationDetailsProcessorFactory` | authorization details (RFC 9396) | `openid_credential` |
+| `OID4VCIIssuerStateMapper` | protocol mapper | `oid4vci-issuer-state-mapper` |
+| `OID4VCIAdminResourceProviderFactory` | admin REST extension | `oid4vci` |
+
+**Renamed refresh token provider.** Earlier builds of the extension
+registered the refresh token provider as `acapy-oid4vci-pre-auth`; it is now
+`acapy-oid4vci`. Each refresh token names the provider that issued it, so
+refresh tokens issued by an earlier build are rejected (`invalid_grant`) and
+those wallets need a new offer.
 
 ### 2. Server features
 
@@ -139,17 +152,19 @@ kcadm.sh get realms/oid4vci --fields attributes
 
 | Realm attribute | Default | Meaning |
 |---|---|---|
-| `oid4vci.redeem.url` | — (required) | The plugin's redeem endpoint on its **admin API**, e.g. `http://issuer:3001/oid4vci/pre-auth/redeem`. The same endpoint serves every tenant. |
+| `oid4vci.redeem.url` | — (required for the pre-authorized code grant) | The plugin's redeem endpoint on its **admin API**, e.g. `http://issuer:3001/oid4vci/pre-auth/redeem`. The same endpoint serves every tenant. |
 | `oid4vci.redeem.client.auth` | `private_key_jwt` | How Keycloak authenticates to the redeem endpoint: `private_key_jwt` (client assertion signed with the realm key), `client_secret_jwt` or `client_secret_post` |
 | `oid4vci.redeem.client.id` | the realm issuer URL | Client id presented to the plugin |
 | `oid4vci.redeem.client.secret` | unset | Secret for the `client_secret_*` methods. Can be a vault reference, e.g. `${vault.oid4vci-redeem}` |
-| `oid4vci.credential.issuer` | — (required) | The plugin tenant's Credential Issuer Identifier (`credential_issuer` in the offer). Added to the access token `aud`, and names the tenant in redeem requests. |
+| `oid4vci.credential.issuer` | — (required) | The plugin tenant's Credential Issuer Identifier (`credential_issuer` in the offer). Added to the access token `aud`, names the tenant in redeem requests, and locates the issuer metadata for the [scope sync](#credential-scopes). |
 | `oid4vci.require.client.attestation` | `true` | Require ABCA. When `false`, wallets that present no client authentication use the anonymous client. |
 | `oid4vci.anonymous.client.id` | unset | Public client used for wallets that present no client authentication. Honoured only when attestation is not required. |
 | `oid4vci.require.dpop` | `true` | Require a DPoP proof on the token request. |
 | `oid4vci.holder.username` | `oid4vci-holder` | The generic holder user. |
 | `oid4vci.refresh.id.claim` | `refresh_id` | Access token claim that carries the plugin exchange's `refresh_id`. |
-| `oid4vci.redeem.timeout.ms` | `5000` | Timeout for the redeem call. |
+| `oid4vci.issuer.state.claim` | `issuer_state` | Access token claim that carries the Credential Offer's `issuer_state` (authorization code flow). |
+| `oid4vci.issuer.metadata.url` | the credential issuer's metadata URL | Where the [scope sync](#credential-scopes) reads the issuer metadata, e.g. an internal address. The metadata must still name `oid4vci.credential.issuer`. |
+| `oid4vci.redeem.timeout.ms` | `5000` | Timeout for the redeem call, and the time limit of the [scope sync](#credential-scopes)'s metadata fetch (kept between 1 and 10 s there). |
 | `oid4vci.refresh.tokens` | `true` | Issue refresh tokens. |
 | `oid4vci.refresh.token.lifespan` | `31536000` (1 year) | Refresh token lifetime in seconds. Absolute: rotated tokens keep the first token's expiry. |
 
@@ -157,7 +172,8 @@ Realm settings:
 
 - **Revoke refresh token** on, with **maximum reuse** `0`
   (`revokeRefreshToken: true`, `refreshTokenMaxReuse: 0`), so refresh tokens
-  rotate.
+  rotate. FAPI 2.0 says otherwise; see
+  [Refresh token rotation and FAPI 2.0](#limitations-and-open-questions).
 - **Access token lifespan** short (e.g. 300 s): this is the lifetime of
   refreshed access tokens.
 
@@ -192,8 +208,8 @@ automatically.
 
 [`e2e/realm-oid4vci.json`](e2e/realm-oid4vci.json) is a complete, importable
 example. The main demo builds a realm per tenant through the Keycloak admin
-API (`initializeKeycloak()` in
-[`../demo/frontend/index.js`](../demo/frontend/index.js)).
+API (`initialize()` in
+[`../demo/frontend/auth/keycloak.js`](../demo/frontend/auth/keycloak.js)).
 
 The access token carries:
 
@@ -254,8 +270,9 @@ sequenceDiagram
   P-->>W: refreshed credential
 ```
 
-How it works (`OID4VCIPreAuthRefreshTokenProvider`, following the design of
-Keycloak's own OID4VCI refresh tokens):
+How it works (`AcapyOID4VCIRefreshTokenProvider`, following the design of
+Keycloak's own OID4VCI refresh tokens; for authorization code tokens see
+[Authorization code flow](#refresh-in-the-authorization-code-flow)):
 
 - **No sessions.** The refresh token is a self-contained JWT signed by the
   realm. It carries the `refresh_id`, the credential configuration ids and,
@@ -323,6 +340,207 @@ To give a wallet its own client instead, register a public client with its
 `client_id`, set up like the anonymous client. The wallet gets that client
 from its next token request.
 
+## Authorization code flow
+
+The wallet gets the offer, then authorizes with Keycloak, where the holder
+logs in (a local user, or through an identity provider Keycloak brokers).
+No custom grant is involved: Keycloak's standard flow, with PAR, PKCE and
+DPoP, plus three pieces of the extension.
+
+```mermaid
+sequenceDiagram
+  autonumber
+  participant C as Controller
+  participant A as Plugin admin API
+  participant P as Plugin OID4VCI port
+  participant W as Wallet
+  participant K as Keycloak
+  C->>A: create exchange<br/>grant authorization_code, expected_identity
+  A-->>W: offer with issuer_state
+  W->>P: get issuer metadata
+  P-->>W: authorization server, scope of each configuration
+  W->>K: PAR<br/>scope, issuer_state, PKCE, DPoP proof (and attestation)
+  W->>K: authorization request (request_uri)
+  K->>K: holder logs in
+  K-->>W: authorization code
+  W->>K: token request<br/>code, PKCE verifier, DPoP proof (and attestation)
+  K-->>W: DPoP-bound access token<br/>issuer_state, scope, identity claims, and refresh token
+  W->>P: nonce and credential request
+  P->>P: find the exchange by issuer_state<br/>check scope, identity, sub
+  P-->>W: credential
+```
+
+- **`issuer_state` names the exchange.** The plugin puts a random
+  `issuer_state` in the offer's `authorization_code` grant, and the wallet
+  sends it in its authorization request. Keycloak keeps it on the client
+  session, and the **`oid4vci-issuer-state-mapper`** copies it into the
+  access token (claim `issuer_state`, realm attribute
+  `oid4vci.issuer.state.claim`) and adds `oid4vci.credential.issuer` to
+  `aud`.
+- **The wallet asks for a credential configuration by its `scope`** (HAIP
+  1.0: one scope per configuration). The plugin checks that the token's scope
+  includes the configuration's. `authorization_details` are only accepted
+  with the pre-authorized code grant: an authorization request with
+  `openid_credential` entries is rejected at the authorization endpoint,
+  before the holder logs in (Keycloak redirects back with `invalid_request`
+  and the reason).
+- **The plugin checks who logged in**: the token's claims against the
+  exchange's `expected_identity`, and its `sub` on later issuances (see the
+  plugin's [Authorization Code Flow](../README.md#authorization-code-flow)).
+  The check is only as strong as the claims, so use claims that Keycloak
+  takes from the login and that users can't change (see
+  [Identity claims](#identity-claims)).
+
+### Credential scopes
+
+Keycloak rejects a scope that is not a client scope of the client
+(`invalid_request` at PAR). The plugin owns the credential configurations,
+so the extension copies their scopes into the realm:
+
+- for each `scope` in the issuer metadata's
+  `credential_configurations_supported`, it creates an empty client scope (no
+  mappers, included in the token's scope, not on the consent screen, marked
+  with the attribute `oid4vci.managed`), and adds it as an **optional** scope
+  of every wallet client;
+- it removes the scopes it created once no configuration lists them;
+- client scopes it did not create are never changed or attached (reported as
+  `unmanaged`);
+- when the metadata can't be read, or names another credential issuer,
+  nothing changes.
+
+It reads the metadata from `oid4vci.issuer.metadata.url`, or by default from
+the credential issuer's well-known URL (OID4VCI 1.0 §12.2.2: for
+`https://issuer.example/tenant/abc` that is
+`https://issuer.example/.well-known/openid-credential-issuer/tenant/abc`).
+The whole fetch must finish within `oid4vci.redeem.timeout.ms`, kept between
+1 and 10 s, and the metadata may be at most 1 MiB. Redirects are not followed.
+
+It runs:
+
+- **periodically**, every 300 s on one node of the cluster, for every realm
+  with `oid4vci.credential.issuer` and at least one wallet client. Change the
+  interval with
+  `--spi-admin-realm-restapi-extension--oid4vci--scope-sync-interval=<seconds>`
+  (`0` disables it). A realm whose sync fails is tried again on the next run;
+  if it keeps failing it waits longer each time, up to 12 intervals (about an
+  hour by default), until a sync succeeds;
+- **on demand**, e.g. right after creating a credential configuration:
+  `POST /admin/realms/{realm}/oid4vci/scopes/sync`, as an admin with
+  `manage-clients`. It answers what changed:
+
+  ```json
+  {
+    "metadata_url": "https://issuer.example/.well-known/openid-credential-issuer/tenant/abc",
+    "scopes": ["mdl", "university_degree"],
+    "created": ["mdl"],
+    "attached": ["my-wallet:mdl"],
+    "removed": [],
+    "unmanaged": []
+  }
+  ```
+
+  or `502` with `{"error": "scope_sync_failed", ...}` when the metadata could
+  not be used. The reason is in the Keycloak log (WARN), not in the response.
+
+### Wallet client
+
+A wallet client is marked with the client attribute
+`oid4vci.wallet.client=true`. It gets the credential scopes and the
+extension's refresh tokens. Set it up like this (realm JSON):
+
+```json
+{
+  "clientId": "my-wallet",
+  "publicClient": true,
+  "standardFlowEnabled": true,
+  "implicitFlowEnabled": false,
+  "directAccessGrantsEnabled": false,
+  "serviceAccountsEnabled": false,
+  "fullScopeAllowed": false,
+  "redirectUris": ["https://wallet.example/callback"],
+  "attributes": {
+    "oid4vci.wallet.client": "true",
+    "require.pushed.authorization.requests": "true",
+    "pkce.code.challenge.method": "S256",
+    "dpop.bound.access.tokens": "true"
+  },
+  "defaultClientScopes": ["basic", "email"],
+  "protocolMappers": [
+    {
+      "name": "oid4vci issuer_state",
+      "protocol": "openid-connect",
+      "protocolMapper": "oid4vci-issuer-state-mapper",
+      "config": {}
+    }
+  ]
+}
+```
+
+- `redirectUris`: the wallet's redirect URI(s).
+- `defaultClientScopes`: `basic` (for `sub`), plus the scopes whose claims
+  the controller puts in `expected_identity` (here `email`). The credential
+  scopes are added by the sync.
+- Client authentication: with ABCA, as for the pre-authorized code flow
+  (`publicClient: false`, `clientAuthenticatorType: attestation-based`,
+  `attester_trust_idps`); HAIP 1.0 expects it. Without, a public client as
+  above.
+- Holders: local users, or an identity provider (brokering) with mappers that
+  put the claims `expected_identity` checks on the Keycloak user.
+
+### Refresh in the authorization code flow
+
+A wallet client's tokens from an authorization request with `issuer_state`
+get the extension's refresh tokens if they are bound to the wallet's key: a
+DPoP proof for a public client, or a confidential (e.g. attestation-based)
+client. Otherwise Keycloak issues its own refresh token, which needs the login
+session. The extension's refresh tokens are, as in the pre-authorized code flow
+([Refresh tokens](#refresh-tokens)): sessionless, bound to the wallet's key,
+rotated, and valid for `oid4vci.refresh.token.lifespan`. Keycloak's SSO
+session idle and max lifetimes don't apply. The refresh token carries
+`issuer_state` and the granted scope. On refresh:
+
+- the new access token gets the granted scope. A refresh request's `scope`
+  can narrow it; a scope that was never granted is dropped, and one that is
+  not a scope of the client is rejected (`invalid_scope`). The rotated refresh
+  token keeps the granted scope;
+- the client's mappers run again for the token's user, so identity claims
+  follow the Keycloak user (e.g. a changed `email`). A brokered user's claims
+  change only when the user logs in through the identity provider again;
+- the holder user must still exist and be enabled.
+
+Requests for `offline_access`, and tokens without `issuer_state`, get
+Keycloak's own refresh tokens.
+
+### Login sessions
+
+The holder logs in through Keycloak's browser flow, so Keycloak's single
+sign-on applies. While the holder's Keycloak session in that browser lasts
+(the realm's SSO Session Idle and SSO Session Max, by default 30 minutes and
+10 hours), a new offer's authorization request gets a code without showing a
+login page. Each offer still has its own PAR, code and token requests, and the
+plugin still checks the token against the offer's `expected_identity`, so the
+skipped login only helps the holder whose session it is, in that browser.
+With brokering, the identity provider's session counts too: realms that
+broker to the same identity provider share one login there until it ends.
+
+The extension's refresh tokens play no part. They need no session
+([Refresh in the authorization code flow](#refresh-in-the-authorization-code-flow)),
+so they can't replace a login for a new offer, and refreshing doesn't keep a
+session alive.
+
+To require a login for every offer, either:
+
+- shorten the realm's SSO Session Idle and Max, and the identity provider's
+  when brokering. Refresh is unaffected; or
+- give the wallet client a browser flow without the Cookie step (the client's
+  authentication flow override for the browser flow), and when brokering, set
+  the identity provider's Prompt to `login`.
+
+A wallet can also send `prompt=login` in its authorization request. Keycloak
+then skips the Cookie step, and passes `prompt` on to an OIDC identity
+provider that has no Prompt of its own. That is up to the wallet, so an issuer
+can't rely on it.
+
 ## Configuring the plugin
 
 Load the provider plugin next to `oid4vc`:
@@ -359,6 +577,7 @@ or per tenant, with `PUT /oid4vci/issuer/configuration`:
 | `issuer` | `public_url` | Expected `iss`, if it differs from `public_url`. |
 | `audience` | credential issuer URL | Expected `aud`. |
 | `refresh_id_claim` | `refresh_id` | Must match the realm's `oid4vci.refresh.id.claim`. |
+| `issuer_state_claim` | `issuer_state` | Must match the realm's `oid4vci.issuer.state.claim`. |
 | `require_dpop` | `true` | Reject access tokens that are not DPoP-bound. |
 | `redeem_client.auth_method` | `private_key_jwt` | Must match the realm's `oid4vci.redeem.client.auth`. |
 | `redeem_client.client_id` | `issuer` | Must match the realm's `oid4vci.redeem.client.id`. |
@@ -375,6 +594,38 @@ the realm's internal HMAC key, which the JWKS does not publish.
 
 Keep the Nonce Endpoint enabled (`enable_nonce_endpoint`, the default),
 because Keycloak does not return `c_nonce`.
+
+For the authorization code flow, set up the credential configurations and
+exchanges as in the plugin's
+[Authorization Code Flow](../README.md#authorization-code-flow). Besides
+OpenID Connect's standard scopes, the provider reserves Keycloak's built-in
+client scopes, which a realm can give any client: `roles`, `web-origins`,
+`acr`, `basic`, `microprofile-jwt`, `organization` and `service_account`. A
+credential configuration can't use them as its `scope`.
+
+### Identity claims
+
+The claims in `expected_identity` decide who gets the credential (see the
+plugin's [Identity Claims](../README.md#identity-claims)), so choose claims
+the holder can't set themselves:
+
+- **Keycloak sets them from the login.** With brokering, an identity provider
+  mapper copies the claim from the upstream login (sync mode FORCE), and the
+  wallet client's default client scopes or mappers put it in the access
+  token.
+- **Users can't edit them.** In the realm's user profile, give the
+  attribute edit permission for `admin` only. By default users can change
+  their own email in the account console, which also sets `email_verified`
+  to false.
+- **Email only when verified.** Match `email` together with
+  `email_verified: true`, and set the identity provider's `trustEmail` only
+  if the upstream verifies email. A stable identifier from the upstream
+  login (e.g. a national ID number) is stronger than an email address.
+
+The plugin's `required_identity_claims` makes every authorization code
+exchange check the claims you choose (see the plugin's
+[Identity Claims](../README.md#identity-claims)). Keycloak still has to put
+them in the token and keep users from changing them.
 
 ### Redeem endpoint
 
@@ -441,8 +692,9 @@ redeem endpoint.
 
 [`extension/src/it`](extension/src/it) runs the extension in a real Keycloak
 using Keycloak's test framework (distribution mode, with the extension
-deployed from the project), against a stub of the plugin's redeem endpoint. It
-covers the anonymous (no attestation) path:
+deployed from the project), against stubs of the plugin's redeem endpoint and
+issuer metadata. `OID4VCIPreAuthGrantTypeTest` covers the pre-authorized code
+grant on the anonymous (no attestation) path:
 - the DPoP requirement;
 - the redeem call and its client assertion;
 - access token claims and binding;
@@ -452,6 +704,17 @@ covers the anonymous (no attestation) path:
 - an invalid `oid4vci.redeem.url` reported as not configured;
 - refresh claims, key binding and rotation;
 - the refresh client hint.
+
+`OID4VCIAuthorizationCodeTest` drives a wallet client through PAR, the login
+form and the token endpoint, and covers:
+- the scope sync: scopes created and attached to wallet clients only,
+  removed with their configuration, unmanaged scopes left alone, the metadata
+  URL override, failures that change nothing, admin authentication;
+- `issuer_state`, `aud`, scope and key binding in the access token;
+- refresh without a session: claims kept, rotation, key binding, narrowing
+  the scope, identity claims mapped again;
+- Keycloak's own refresh tokens without `issuer_state`;
+- `authorization_details` rejected before login, unknown scopes rejected at PAR.
 
 The tests need Java 21 and free ports 8080, 8443, 9001 and 8500. They're in a
 Maven profile so the normal build and the Docker image don't download the test
@@ -503,7 +766,34 @@ The wallet script ([`e2e/test_wallet.py`](e2e/test_wallet.py)):
 7. checks that a refresh token is rejected as an access token, that the
    DPoP-bound token is rejected when sent as a `Bearer` token, that the
    public port has no redeem endpoint, and that the admin redeem endpoint
-   rejects calls without Keycloak's client authentication.
+   rejects calls without Keycloak's client authentication;
+8. runs the authorization code flow:
+   - creates a credential configuration with a `scope` and calls the scope
+     sync, which adds the scope to Keycloak and attaches it to `demo-wallet`;
+   - creates an offer with `grant: authorization_code` and
+     `expected_identity: {"email": "alice@e2e.example"}`;
+   - checks that a pushed authorization request without a wallet
+     attestation is rejected, and that a token without the configuration's
+     scope gets `insufficient_scope`;
+   - sends a pushed authorization request with the scope, the offer's
+     `issuer_state`, PKCE, a wallet attestation and a DPoP proof; logs in
+     as `alice` (password `alice`); checks `state` and `iss` in the
+     redirect;
+   - exchanges the code (wallet attestation, DPoP) and checks the token's
+     `issuer_state`, scope, email and audience, and that the refresh token
+     comes from the `acapy-oid4vci` provider;
+   - requests the credential by `credential_configuration_id`, and checks
+     that a second request for the same offer gets none;
+   - checks that `alice` gets `credential_request_denied` for an offer
+     created for `bob@e2e.example`;
+   - after `credential-refresh`, refreshes the token (no Keycloak session)
+     and gets the new credential.
+
+The test realm's `demo-wallet` client allows both flows: the authorization
+code flow with PAR, PKCE S256, the redirect URI
+`https://wallet.e2e.example/callback` (never opened: the script reads the
+code from the redirect), and the issuer_state mapper. The realm has the users
+`alice` and `bob`.
 
 To run the same flow with DPoP off (realm, wallet client and plugin are
 switched first; Bearer tokens, and refresh tokens bound to the attested
@@ -581,5 +871,45 @@ reference authorization server.
   `authorization_details` name the original credential configuration, so if
   the controller refreshes a credential under a different configuration, the
   plugin refuses those tokens and the wallet needs a new offer.
-- **Authorization code flow** (e.g. with an upstream IdP) is not
-  covered by this extension. See [the design notes](../docs/auth-server-providers.md#future-authorization-code-flow).
+- **Unknown scope values are rejected.** OID4VCI 1.0 §5.1.2 says an
+  authorization request's unknown scope values are ignored. Keycloak instead
+  rejects a request with any scope the wallet client doesn't have:
+  `invalid_request` ("Invalid scopes") at PAR, `invalid_scope` at the
+  authorization endpoint. A wallet that adds a scope of its own fails, and so
+  does a new credential configuration's scope until the next
+  [scope sync](#credential-scopes). Call the sync endpoint after creating
+  configurations, or wait for the periodic run.
+- **`redirect_uri` is optional at PAR.** FAPI 2.0 §5.3.2.2, which HAIP 1.0
+  §4 applies, requires it in pushed authorization requests. Keycloak 26.8
+  accepts a request without it. The authorization response still goes only
+  to a redirect URI registered for the client.
+- **Refresh token rotation and FAPI 2.0.** The [realm settings](#3-realm)
+  turn on rotation. FAPI 2.0 §5.3.2.1, which HAIP 1.0 §4 applies, says the
+  authorization server does not rotate refresh tokens except in
+  extraordinary circumstances. The extension's refresh tokens are always
+  bound to the wallet's key, so a realm whose wallet clients all use DPoP or
+  wallet attestation can turn **Revoke refresh token** off. Keep it on where
+  public wallet clients without DPoP get Keycloak's own refresh tokens in the
+  authorization code flow: those are not key-bound.
+- **`issuer_state` within one login session.** The `issuer_state` mapper
+  reads the value from Keycloak's client session. There is one client
+  session per login session and wallet client. Each authorization adds its
+  request parameters to it, and Keycloak never removes old ones. So within
+  one login session ([Login sessions](#login-sessions)):
+  - an authorization request without `issuer_state` gets a token with the
+    previous authorization's;
+  - if a second authorization finishes before the first one's code is
+    redeemed, the token for the first code carries the second
+    `issuer_state`;
+  - Keycloak's own refresh tokens, which public wallet clients without DPoP
+    get, read the client session again on each refresh, so they can pick up
+    a later authorization's `issuer_state`.
+
+  The token still belongs to the holder who logged in, and the plugin still
+  checks it against the offer's `expected_identity`, so no other holder's
+  offer can be redeemed. At worst the wallet gets the credential of another
+  of the holder's offers, or is denied. To avoid it, wallets should redeem
+  each code before starting the next authorization and use DPoP, so refresh
+  doesn't use the client session. Pre-authorized code tokens and the
+  extension's refresh tokens are not affected: each starts from a new
+  session.

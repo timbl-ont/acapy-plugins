@@ -2,7 +2,7 @@
 
 The plugin owns the pre-authorized code and its ``tx_code``. The built-in
 ``/token`` endpoint redeems codes directly; an external authorization server
-that supports it (Keycloak with the OID4VCI extension) redeems them through
+that supports it (its provider sets ``supports_redeem``) redeems them through
 the back-channel redeem endpoint. Either way the same checks apply:
 
 - the code is single use;

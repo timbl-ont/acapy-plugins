@@ -13,6 +13,7 @@ from aiohttp import web
 _EXCEPTIONS: dict[int, type[web.HTTPException]] = {
     400: web.HTTPBadRequest,
     401: web.HTTPUnauthorized,
+    403: web.HTTPForbidden,
     404: web.HTTPNotFound,
 }
 
@@ -46,7 +47,8 @@ def oauth_error(
     """Return an error as an exception to raise.
 
     ``www_authenticate`` is the auth scheme (e.g. ``Bearer``, ``DPoP``) for a
-    ``WWW-Authenticate: <scheme> error="<error>"`` challenge on 401 responses.
+    ``WWW-Authenticate: <scheme> error="<error>"`` challenge on 401 and 403
+    (RFC 6750 §3.1 ``insufficient_scope``) responses.
     """
     cls = _EXCEPTIONS.get(status, web.HTTPInternalServerError)
     headers = (

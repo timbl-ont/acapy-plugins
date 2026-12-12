@@ -43,8 +43,6 @@ import org.keycloak.testframework.realm.ManagedRealm;
 import org.keycloak.testframework.realm.RealmBuilder;
 import org.keycloak.testframework.realm.RealmConfig;
 import org.keycloak.testframework.realm.UserBuilder;
-import org.keycloak.testframework.server.KeycloakServerConfig;
-import org.keycloak.testframework.server.KeycloakServerConfigBuilder;
 import org.keycloak.util.JWKSUtils;
 import org.keycloak.util.JsonSerialization;
 
@@ -69,7 +67,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
  * Attestation-based client authentication is covered by the end-to-end test in
  * {@code oid4vc/keycloak/e2e}.
  */
-@KeycloakIntegrationTest(config = OID4VCIPreAuthGrantTypeTest.ServerConfig.class)
+@KeycloakIntegrationTest(config = OID4VCIServerConfig.class)
 public class OID4VCIPreAuthGrantTypeTest {
 
     static final String CREDENTIAL_ISSUER = "https://issuer.example/tenant/t1";
@@ -93,23 +91,16 @@ public class OID4VCIPreAuthGrantTypeTest {
     private final List<Map<String, String>> redeemCalls = new CopyOnWriteArrayList<>();
     private volatile int redeemStatus = 200;
 
-    public static class ServerConfig implements KeycloakServerConfig {
-        @Override
-        public KeycloakServerConfigBuilder configure(KeycloakServerConfigBuilder config) {
-            return config.dependencyCurrentProject();
-        }
-    }
-
     public static class PreAuthRealm implements RealmConfig {
         @Override
         public RealmBuilder configure(RealmBuilder realm) {
             return realm
                     .revokeRefreshToken(true)
                     .refreshTokenMaxReuse(0)
-                    .attribute(OID4VCIPreAuthConfig.REDEEM_URL, REDEEM_URL)
-                    .attribute(OID4VCIPreAuthConfig.CREDENTIAL_ISSUER, CREDENTIAL_ISSUER)
-                    .attribute(OID4VCIPreAuthConfig.REQUIRE_CLIENT_ATTESTATION, "false")
-                    .attribute(OID4VCIPreAuthConfig.ANONYMOUS_CLIENT_ID, ANONYMOUS_CLIENT)
+                    .attribute(OID4VCIConfig.REDEEM_URL, REDEEM_URL)
+                    .attribute(OID4VCIConfig.CREDENTIAL_ISSUER, CREDENTIAL_ISSUER)
+                    .attribute(OID4VCIConfig.REQUIRE_CLIENT_ATTESTATION, "false")
+                    .attribute(OID4VCIConfig.ANONYMOUS_CLIENT_ID, ANONYMOUS_CLIENT)
                     .users(UserBuilder.create("oid4vci-holder").enabled(true)
                             .name("OID4VCI", "Holder").email("oid4vci-holder@invalid.example")
                             .emailVerified(true))
@@ -258,7 +249,7 @@ public class OID4VCIPreAuthGrantTypeTest {
     public void invalidRedeemUrlIsReportedAsNotConfigured() throws Exception {
         RealmRepresentation rep = realm.admin().toRepresentation();
         Map<String, String> attributes = new HashMap<>(rep.getAttributes());
-        attributes.put(OID4VCIPreAuthConfig.REDEEM_URL, REDEEM_URL + " with a space");
+        attributes.put(OID4VCIConfig.REDEEM_URL, REDEEM_URL + " with a space");
         rep.setAttributes(attributes);
         realm.admin().update(rep);
         try {
@@ -267,7 +258,7 @@ public class OID4VCIPreAuthGrantTypeTest {
             assertEquals("server_error", json(response.body()).get("error"));
             assertTrue(redeemCalls.isEmpty(), "nothing is redeemed");
         } finally {
-            attributes.put(OID4VCIPreAuthConfig.REDEEM_URL, REDEEM_URL);
+            attributes.put(OID4VCIConfig.REDEEM_URL, REDEEM_URL);
             rep.setAttributes(attributes);
             realm.admin().update(rep);
         }
@@ -444,21 +435,21 @@ public class OID4VCIPreAuthGrantTypeTest {
         return http.send(request.build(), HttpResponse.BodyHandlers.ofString());
     }
 
-    private static void assertAudience(Map<?, ?> claims, String expected) {
+    static void assertAudience(Map<?, ?> claims, String expected) {
         Object aud = claims.get("aud");
         assertTrue(expected.equals(aud) || (aud instanceof List<?> list && list.contains(expected)),
                 "aud " + aud + " should include " + expected);
     }
 
-    private static Map<?, ?> json(String body) throws IOException {
+    static Map<?, ?> json(String body) throws IOException {
         return JsonSerialization.readValue(body, Map.class);
     }
 
-    private static Map<?, ?> claims(String jwt) throws IOException {
+    static Map<?, ?> claims(String jwt) throws IOException {
         return JsonSerialization.readValue(Base64.getUrlDecoder().decode(jwt.split("\\.")[1]), Map.class);
     }
 
-    private static Map<String, String> parseForm(String body) {
+    static Map<String, String> parseForm(String body) {
         Map<String, String> form = new LinkedHashMap<>();
         for (String pair : body.split("&")) {
             int eq = pair.indexOf('=');

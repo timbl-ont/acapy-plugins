@@ -27,8 +27,10 @@ from marshmallow.validate import OneOf
 
 from oid4vc.cred_processor import CredProcessorError, CredProcessors
 
+from ..auth_providers import AuthServerConfigError, resolve_auth_provider
+from ..identity_claims import required_identity_claims, with_required_identity_claims
 from ..models.exchange import OID4VCIExchangeRecord, OID4VCIExchangeRecordSchema
-from ..models.supported_cred import SupportedCredential
+from ..models.supported_cred import SupportedCredential, reserved_scope_error
 from .constants import CODE_BYTES, LOGGER
 
 
@@ -132,12 +134,90 @@ class ExchangeRecordCreateRequestSchema(OpenAPISchema):
     pin = fields.Str(
         required=False,
         metadata={
-            "description": "User PIN sent out of band to the user.",
+            "description": (
+                "User PIN sent out of band to the user (pre-authorized code only)."
+            ),
+        },
+    )
+    grant = fields.Str(
+        required=False,
+        validate=OneOf(OID4VCIExchangeRecord.GRANTS),
+        metadata={
+            "description": (
+                "Grant in the Credential Offer (default pre-authorized_code). "
+                "authorization_code needs an authorization server that supports "
+                "it, a scope on the credential configuration, and "
+                "expected_identity. A credential refresh keeps the grant."
+            ),
+            "example": OID4VCIExchangeRecord.GRANT_AUTHORIZATION_CODE,
+        },
+    )
+    expected_identity = fields.Dict(
+        keys=fields.Str(),
+        required=False,
+        metadata={
+            "description": (
+                "authorization_code grant: access token claims (name to value) "
+                "that must all match the person who logs in before a credential "
+                "is issued. Must include the issuer's required_identity_claims "
+                "(their fixed values are added). A credential refresh keeps them "
+                "unless given again."
+            ),
+            "example": {"email": "alice@example.org"},
         },
     )
 
 
-async def create_exchange(request: web.Request, refresh_id: str | None = None):
+def _exchange_grant(
+    body: Dict[str, Any], previous: OID4VCIExchangeRecord | None
+) -> tuple[str, Dict[str, Any] | None]:
+    """Validate the grant and expected identity of a new exchange.
+
+    ``previous`` is the exchange a credential refresh replaces: its grant is
+    kept and its expected identity is the default.
+    """
+    grant = body.get("grant")
+    if previous is not None:
+        if grant is not None and grant != previous.grant:
+            raise web.HTTPBadRequest(reason="A credential refresh keeps the grant.")
+        grant = previous.grant
+    grant = grant or OID4VCIExchangeRecord.GRANT_PRE_AUTHORIZED_CODE
+    if grant not in OID4VCIExchangeRecord.GRANTS:
+        raise web.HTTPBadRequest(
+            reason=f"grant must be one of {', '.join(OID4VCIExchangeRecord.GRANTS)}"
+        )
+
+    expected_identity = body.get("expected_identity")
+    if expected_identity is None and previous is not None:
+        expected_identity = previous.expected_identity
+    if grant == OID4VCIExchangeRecord.GRANT_PRE_AUTHORIZED_CODE:
+        if expected_identity:
+            raise web.HTTPBadRequest(
+                reason="expected_identity requires the authorization_code grant."
+            )
+        return grant, None
+
+    if body.get("pin") is not None:
+        raise web.HTTPBadRequest(reason="pin is for the pre-authorized code grant only.")
+    if (
+        not isinstance(expected_identity, dict)
+        or not expected_identity
+        or not all(isinstance(claim, str) and claim for claim in expected_identity)
+    ):
+        raise web.HTTPBadRequest(
+            reason=(
+                "The authorization_code grant requires expected_identity: the "
+                "access token claims that identify the person the credential is for."
+            )
+        )
+    return grant, expected_identity
+
+
+async def create_exchange(
+    request: web.Request,
+    refresh_id: str | None = None,
+    previous: OID4VCIExchangeRecord | None = None,
+):
     """Request handler for creating a credential from attr values.
 
     The internal credential record will be created without the credential
@@ -146,6 +226,7 @@ async def create_exchange(request: web.Request, refresh_id: str | None = None):
     Args:
         request: aiohttp request object
         refresh_id: optional refresh identifier for the exchange record
+        previous: on a credential refresh, the exchange this one replaces
 
     Returns:
         The credential exchange record
@@ -160,6 +241,7 @@ async def create_exchange(request: web.Request, refresh_id: str | None = None):
     supported_cred_id = body["supported_cred_id"]
     credential_subject = body["credential_subject"]
     pin = body.get("pin")
+    grant, expected_identity = _exchange_grant(body, previous)
 
     if verification_method is None:
         if did is None:
@@ -216,6 +298,38 @@ async def create_exchange(request: web.Request, refresh_id: str | None = None):
     except (ValueError, CredProcessorError) as err:
         raise web.HTTPBadRequest(reason=str(err)) from err
 
+    if grant == OID4VCIExchangeRecord.GRANT_AUTHORIZATION_CODE:
+        if not supported.scope:
+            # HAIP 1.0 §4.1: the wallet requests the configuration by its scope.
+            raise web.HTTPBadRequest(
+                reason=(
+                    f"Credential configuration {supported.identifier} has no scope; "
+                    "the authorization_code grant requires one."
+                )
+            )
+        try:
+            async with context.session() as session:
+                provider, auth_ctx = await resolve_auth_provider(session, context.profile)
+                required = await required_identity_claims(session, context.profile)
+        except AuthServerConfigError as err:
+            raise web.HTTPBadRequest(reason=str(err)) from err
+        if not provider.supports_authorization_code:
+            raise web.HTTPBadRequest(
+                reason=(
+                    f"The {provider.type} authorization server does not support "
+                    "the authorization_code grant."
+                )
+            )
+        if supported.scope in provider.reserved_scopes(auth_ctx):
+            # The authorization server changed since the configuration was made.
+            raise web.HTTPBadRequest(reason=reserved_scope_error(supported.scope))
+        # The issuer's required identity claims: fixed values are added, and
+        # every claim must be bound (also on a credential refresh).
+        try:
+            expected_identity = with_required_identity_claims(expected_identity, required)
+        except ValueError as err:
+            raise web.HTTPBadRequest(reason=str(err)) from err
+
     notification_id = secrets.token_urlsafe(CODE_BYTES)
     record = OID4VCIExchangeRecord(
         supported_cred_id=supported_cred_id,
@@ -226,6 +340,10 @@ async def create_exchange(request: web.Request, refresh_id: str | None = None):
         issuer_id=issuer_id,
         refresh_id=refresh_id,
         notification_id=notification_id,
+        grant=grant,
+        expected_identity=expected_identity,
+        # The person bound by an earlier issuance stays bound.
+        token_sub=previous.token_sub if previous else None,
     )
     LOGGER.debug(f"Created exchange record: {record}")
 
@@ -289,7 +407,11 @@ async def credential_refresh(request: web.Request):
                         await existing.save(session, reason="Superceded by new request.")
             except StorageNotFoundError:
                 pass
-        record = await create_exchange(request, refresh_id)
+            # The grant, expected identity and bound subject carry over.
+            previous = await OID4VCIExchangeRecord.latest_by_refresh_id(
+                session, refresh_id
+            )
+        record = await create_exchange(request, refresh_id, previous)
         return web.json_response(record.serialize())
 
     except (StorageError, BaseModelError) as err:

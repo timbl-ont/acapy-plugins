@@ -40,12 +40,14 @@ async def setup(monkeypatch, profile, signer):
     token = MagicMock()
     token.payload = {"sub": "refresh_id"}
     token.exchange_key = "refresh_id"
+    token.issuer_state = None
     monkeypatch.setattr(credential_module, "check_token", AsyncMock(return_value=token))
 
     ex_record = MagicMock(spec=OID4VCIExchangeRecord)
     ex_record.supported_cred_id = "cred_id"
     ex_record.nonce = None
     ex_record.notification_id = None
+    ex_record.is_authorization_code = False
     ex_record.save = AsyncMock()
     monkeypatch.setattr(
         OID4VCIExchangeRecord, "retrieve_by_refresh_id", AsyncMock(return_value=ex_record)

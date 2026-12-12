@@ -86,7 +86,7 @@ final class RedeemClient {
      *        requested in authorization_details (null without); the plugin
      *        rejects a mismatch with the offer before redeeming the code
      */
-    static Redemption redeem(KeycloakSession session, RealmModel realm, OID4VCIPreAuthConfig config,
+    static Redemption redeem(KeycloakSession session, RealmModel realm, OID4VCIConfig config,
                              String code, String txCode, String walletClientId,
                              List<String> requestedConfigurationIds) throws RedeemException {
         Map<String, String> form = new LinkedHashMap<>();
@@ -161,7 +161,7 @@ final class RedeemClient {
     }
 
     private static void addClientAuthentication(KeycloakSession session, RealmModel realm,
-                                                OID4VCIPreAuthConfig config, Map<String, String> form) {
+                                                OID4VCIConfig config, Map<String, String> form) {
         String clientId = config.redeemClientId != null ? config.redeemClientId
                 : Urls.realmIssuer(session.getContext().getUri().getBaseUri(), realm.getName());
         switch (config.redeemClientAuth) {
@@ -181,11 +181,11 @@ final class RedeemClient {
                 form.put("client_secret", secret(session, config));
             }
             default -> throw new IllegalStateException(
-                    "Unsupported " + OID4VCIPreAuthConfig.REDEEM_CLIENT_AUTH + ": " + config.redeemClientAuth);
+                    "Unsupported " + OID4VCIConfig.REDEEM_CLIENT_AUTH + ": " + config.redeemClientAuth);
         }
     }
 
-    private static Map<String, Object> assertionClaims(String clientId, OID4VCIPreAuthConfig config) {
+    private static Map<String, Object> assertionClaims(String clientId, OID4VCIConfig config) {
         long now = Time.currentTime();
         Map<String, Object> claims = new LinkedHashMap<>();
         claims.put("iss", clientId);
@@ -208,13 +208,13 @@ final class RedeemClient {
     }
 
     /** The configured secret; a ${vault.key} reference is resolved through the Keycloak vault. */
-    private static String secret(KeycloakSession session, OID4VCIPreAuthConfig config) {
+    private static String secret(KeycloakSession session, OID4VCIConfig config) {
         if (config.redeemClientSecret == null) {
-            throw new IllegalStateException(OID4VCIPreAuthConfig.REDEEM_CLIENT_SECRET + " is not set");
+            throw new IllegalStateException(OID4VCIConfig.REDEEM_CLIENT_SECRET + " is not set");
         }
         try (VaultStringSecret secret = session.vault().getStringSecret(config.redeemClientSecret)) {
             return secret.get().orElseThrow(() -> new IllegalStateException(
-                    OID4VCIPreAuthConfig.REDEEM_CLIENT_SECRET + " could not be resolved"));
+                    OID4VCIConfig.REDEEM_CLIENT_SECRET + " could not be resolved"));
         }
     }
 }

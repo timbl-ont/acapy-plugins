@@ -30,9 +30,14 @@ from oid4vc.cred_processor import CredProcessors
 from oid4vc.models.supported_cred import (
     SupportedCredential,
     SupportedCredentialSchema,
+    scope_field,
     validate_proof_types_supported,
 )
-from oid4vc.routes import SupportedCredentialMatchSchema, supported_cred_is_unique
+from oid4vc.routes import (
+    SupportedCredentialMatchSchema,
+    reject_unusable_scope,
+    supported_cred_is_unique,
+)
 from . import trust_anchor_routes
 
 LOGGER = logging.getLogger(__name__)
@@ -47,6 +52,7 @@ class MdocSupportedCredCreateRequestSchema(OpenAPISchema):
         required=True,
         metadata={"example": "org.iso.18013.5.1.mDL"},
     )
+    scope = scope_field()
     cryptographic_binding_methods_supported = fields.List(
         fields.Str(), metadata={"example": ["cose_key"]}
     )
@@ -156,6 +162,7 @@ class MdocSupportedCredUpdateRequestSchema(OpenAPISchema):
         required=False,
         metadata={"example": "org.iso.18013.5.1.mDL"},
     )
+    scope = scope_field()
     cryptographic_binding_methods_supported = fields.List(
         fields.Str(), required=False, metadata={"example": ["cose_key"]}
     )
@@ -262,6 +269,7 @@ async def supported_credential_create_mdoc(request: web.Request):
         raise web.HTTPBadRequest(reason=str(err)) from err
 
     async with profile.session() as session:
+        await reject_unusable_scope(session, record)
         await record.save(session, reason="Save credential supported record.")
 
     return web.json_response(record.serialize())
@@ -289,6 +297,8 @@ async def mdoc_supported_cred_update_helper(
         record.format = body.pop("format")
     else:
         body.pop("format", None)
+    if "scope" in body:
+        record.scope = body.pop("scope")
 
     # format_data — merge with existing
     format_data = dict(existing_format_data)
@@ -336,6 +346,7 @@ async def mdoc_supported_cred_update_helper(
     record.format_data = format_data
     record.vc_additional_data = vc_additional_data
 
+    await reject_unusable_scope(session, record)
     await record.save(session)
     return record
 

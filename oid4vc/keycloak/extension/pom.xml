@@ -49,6 +49,13 @@
       <version>${keycloak.version}</version>
       <scope>provided</scope>
     </dependency>
+    <dependency>
+      <!-- ClusterAwareScheduledTaskRunner, for the periodic scope sync -->
+      <groupId>org.keycloak</groupId>
+      <artifactId>keycloak-model-storage-private</artifactId>
+      <version>${keycloak.version}</version>
+      <scope>provided</scope>
+    </dependency>
   </dependencies>
 
   <build>

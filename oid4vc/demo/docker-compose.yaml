@@ -126,6 +126,7 @@ services:
       - "3002:3000"
     volumes:
       - ./frontend/index.js:/app/index.js:z
+      - ./frontend/auth:/app/auth:z
       - ./frontend/templates:/app/templates:z
     environment:
       NODE_ENV: development # Set NODE_ENV to 'development'

@@ -39,20 +39,32 @@ import org.keycloak.sessions.RootAuthenticationSessionModel;
 import org.jboss.logging.Logger;
 
 /**
- * Sessionless, long-lived refresh tokens for the ACA-Py OID4VCI pre-authorized
- * code grant.
- * <p>
+ * Sessionless, long-lived refresh tokens for wallets of the ACA-Py OID4VCI
+ * plugin, for tokens from
+ * <ul>
+ *   <li>the pre-authorized code grant ({@link OID4VCIPreAuthGrantType}), and</li>
+ *   <li>the authorization code grant, for wallet clients (client attribute
+ *       {@value OID4VCIConfig#WALLET_CLIENT}) whose authorization
+ *       request carried the Credential Offer's {@code issuer_state}. Offline
+ *       tokens are left to Keycloak.</li>
+ * </ul>
  * Follows the design of Keycloak's own OID4VCI refresh token provider, without
  * depending on Keycloak's experimental OID4VC features:
  * <ul>
- *   <li>the refresh token is a self-contained signed JWT carrying the exchange's
- *       {@code refresh_id} and credential configuration ids; nothing is
+ *   <li>the refresh token is a self-contained signed JWT carrying what names
+ *       the exchange ({@code refresh_id} or {@code issuer_state}), the
+ *       credential configuration ids and the granted scope; nothing is
  *       persisted per holder (no offline sessions);</li>
  *   <li>Keycloak binds it to the wallet key (DPoP for public clients, the
  *       attested instance key for attestation-based clients) and checks that
  *       binding on every refresh;</li>
- *   <li>each refresh builds a transient session and copies the claims onto the
- *       new access token, so no protocol mappers are needed;</li>
+ *   <li>each refresh builds a transient session for the token's user and
+ *       copies the claims onto the new access token, so no protocol mappers
+ *       are needed for them. The client's own mappers still run, so the
+ *       identity claims of a brokered user are mapped again. The new access
+ *       token gets the old token's scope, or as much of it as the refresh
+ *       request's {@code scope} names (Keycloak narrows it); the new refresh
+ *       token keeps the old one's scope;</li>
  *   <li>rotation (realm "Revoke refresh token") is tracked per token family in
  *       the single-use object store, with the family's lifetime;</li>
  *   <li>the lifetime is absolute ({@code oid4vci.refresh.token.lifespan},
@@ -73,10 +85,10 @@ import org.jboss.logging.Logger;
  * The refresh token SPI is internal to Keycloak: re-check this class against
  * those upstream classes on every Keycloak upgrade.
  */
-public class OID4VCIPreAuthRefreshTokenProvider extends AbstractRefreshTokenProvider {
+public class AcapyOID4VCIRefreshTokenProvider extends AbstractRefreshTokenProvider {
 
     /** Client session context attribute marking requests handled by this provider. */
-    static final String MARKER = OID4VCIPreAuthRefreshTokenProvider.class.getName();
+    static final String MARKER = AcapyOID4VCIRefreshTokenProvider.class.getName();
     /** Refresh token claim: the unregistered client_id the wallet sent in the token request. */
     static final String WALLET_CLIENT_ID_CLAIM = "wallet_client_id";
     /** Client session context attribute carrying {@link #WALLET_CLIENT_ID_CLAIM} to the new refresh token. */
@@ -91,18 +103,18 @@ public class OID4VCIPreAuthRefreshTokenProvider extends AbstractRefreshTokenProv
     private static final String NOTE_REVOKED = "revoked";
     private static final int CLOCK_SKEW_SECONDS = 10;
 
-    private static final Logger LOGGER = Logger.getLogger(OID4VCIPreAuthRefreshTokenProvider.class);
+    private static final Logger LOGGER = Logger.getLogger(AcapyOID4VCIRefreshTokenProvider.class);
 
     private String pendingRotationKey;
     private Map<String, String> pendingRotationRecord;
 
-    public OID4VCIPreAuthRefreshTokenProvider(KeycloakSession session) {
+    public AcapyOID4VCIRefreshTokenProvider(KeycloakSession session) {
         super(session);
     }
 
     @Override
     public String getProviderId() {
-        return OID4VCIPreAuthRefreshTokenProviderFactory.PROVIDER_ID;
+        return AcapyOID4VCIRefreshTokenProviderFactory.PROVIDER_ID;
     }
 
     // --- Initial issuance and rotation -------------------------------------------------------------------------
@@ -111,8 +123,21 @@ public class OID4VCIPreAuthRefreshTokenProvider extends AbstractRefreshTokenProv
     public boolean supports(InitialRefreshTokenContext ctx) {
         ClientSessionContext clientSessionCtx = ctx.clientSessionCtx();
         String grantType = clientSessionCtx.getAttribute(Constants.GRANT_TYPE, String.class);
-        return OID4VCIPreAuthGrantType.GRANT_TYPE.equals(grantType)
-                || Boolean.TRUE.equals(clientSessionCtx.getAttribute(MARKER, Boolean.class));
+        if (OID4VCIPreAuthGrantType.GRANT_TYPE.equals(grantType)
+                || Boolean.TRUE.equals(clientSessionCtx.getAttribute(MARKER, Boolean.class))) {
+            return true;
+        }
+        ClientModel client = clientSessionCtx.getClientSession().getClient();
+        return OAuth2Constants.AUTHORIZATION_CODE.equals(grantType)
+                && !ctx.offlineTokenRequested()
+                && OID4VCIConfig.isWalletClient(client)
+                && OID4VCIIssuerStateMapper.issuerState(clientSessionCtx) != null
+                && OID4VCIConfig.of(clientSessionCtx.getClientSession().getRealm()).refreshTokens
+                // A public client's sessionless refresh token must be bound to its
+                // DPoP key (RFC 9449 §5); without one, Keycloak's session-bound
+                // refresh token applies. Confidential (e.g. attestation-based)
+                // clients are bound by their client authentication.
+                && (ctx.confirmation() != null || !client.isPublicClient());
     }
 
     @Override
@@ -136,7 +161,7 @@ public class OID4VCIPreAuthRefreshTokenProvider extends AbstractRefreshTokenProv
 
         Long expiry = clientSessionCtx.getAttribute(EXPIRY_ATTR, Long.class);
         if (expiry == null) {
-            OID4VCIPreAuthConfig config = OID4VCIPreAuthConfig.of(session.getContext().getRealm());
+            OID4VCIConfig config = OID4VCIConfig.of(session.getContext().getRealm());
             expiry = (long) Time.currentTime() + config.refreshTokenLifespan;
         }
         refreshToken.exp(expiry);
@@ -149,14 +174,34 @@ public class OID4VCIPreAuthRefreshTokenProvider extends AbstractRefreshTokenProv
         if (stashed != null) {
             return stashed;
         }
-        OID4VCIPreAuthConfig config = OID4VCIPreAuthConfig.of(clientSessionCtx.getClientSession().getRealm());
-        Map<String, Object> claims = new HashMap<>();
-        Object refreshId = accessToken.getOtherClaims().get(config.refreshIdClaim);
-        if (refreshId == null) {
+        OID4VCIConfig config = OID4VCIConfig.of(clientSessionCtx.getClientSession().getRealm());
+        Map<String, Object> claims = exchangeClaims(config, accessToken.getOtherClaims());
+        if (claims == null) {
             throw new RefreshTokenException(OAuthErrorException.INVALID_REQUEST, "access token has no exchange reference");
         }
-        claims.put(config.refreshIdClaim, refreshId);
-        Object ids = accessToken.getOtherClaims().get(OID4VCIPreAuthGrantType.CREDENTIAL_CONFIGURATION_IDS_CLAIM);
+        return claims;
+    }
+
+    /**
+     * The claims that name the exchange, kept in the refresh token and put on
+     * every refreshed access token: {@code refresh_id} (pre-authorized code) or
+     * {@code issuer_state} (authorization code), and the credential
+     * configuration ids if present. Null when neither reference is present.
+     */
+    private static Map<String, Object> exchangeClaims(OID4VCIConfig config, Map<String, Object> source) {
+        Object refreshId = source.get(config.refreshIdClaim);
+        Object issuerState = source.get(config.issuerStateClaim);
+        if (refreshId == null && issuerState == null) {
+            return null;
+        }
+        Map<String, Object> claims = new HashMap<>();
+        if (refreshId != null) {
+            claims.put(config.refreshIdClaim, refreshId);
+        }
+        if (issuerState != null) {
+            claims.put(config.issuerStateClaim, issuerState);
+        }
+        Object ids = source.get(OID4VCIPreAuthGrantType.CREDENTIAL_CONFIGURATION_IDS_CLAIM);
         if (ids != null) {
             claims.put(OID4VCIPreAuthGrantType.CREDENTIAL_CONFIGURATION_IDS_CLAIM, ids);
         }
@@ -177,13 +222,18 @@ public class OID4VCIPreAuthRefreshTokenProvider extends AbstractRefreshTokenProv
                                                          EventBuilder event) throws OAuthErrorException {
         // Signature, issuer, expiry, not-before, azp and the DPoP / attestation
         // key binding were already checked by TokenManager.verifyRefreshToken.
-        OID4VCIPreAuthConfig config = OID4VCIPreAuthConfig.of(realm);
+        OID4VCIConfig config = OID4VCIConfig.of(realm);
         if (!config.refreshTokens) {
             throw new OAuthErrorException(OAuthErrorException.INVALID_GRANT, "Refresh tokens are disabled");
         }
-        Object refreshId = oldToken.getOtherClaims().get(config.refreshIdClaim);
-        if (refreshId == null) {
+        Map<String, Object> claims = exchangeClaims(config, oldToken.getOtherClaims());
+        if (claims == null) {
             throw new OAuthErrorException(OAuthErrorException.INVALID_GRANT, "Invalid refresh token");
+        }
+        boolean authorizationCode = claims.containsKey(config.issuerStateClaim);
+        if (authorizationCode && !OID4VCIConfig.isWalletClient(client)) {
+            throw new OAuthErrorException(OAuthErrorException.INVALID_GRANT, "Invalid refresh token",
+                    "Client is no longer a wallet client");
         }
 
         UserModel user = session.users().getUserById(realm, oldToken.getSubject());
@@ -198,6 +248,7 @@ public class OID4VCIPreAuthRefreshTokenProvider extends AbstractRefreshTokenProv
         authSession.setProtocol(OIDCLoginProtocol.LOGIN_PROTOCOL);
         authSession.setClientNote(OIDCLoginProtocol.ISSUER,
                 Urls.realmIssuer(session.getContext().getUri().getBaseUri(), realm.getName()));
+        // The old token's scope, narrowed by Keycloak to the request's scope if any.
         authSession.setClientNote(OIDCLoginProtocol.SCOPE_PARAM, scope);
 
         UserSessionModel userSession = new UserSessionManager(session).createUserSession(
@@ -211,12 +262,6 @@ public class OID4VCIPreAuthRefreshTokenProvider extends AbstractRefreshTokenProv
         clientSessionCtx.setAttribute(Constants.GRANT_TYPE, OAuth2Constants.REFRESH_TOKEN);
         clientSessionCtx.setAttribute(MARKER, Boolean.TRUE);
 
-        Map<String, Object> claims = new HashMap<>();
-        claims.put(config.refreshIdClaim, refreshId);
-        Object ids = oldToken.getOtherClaims().get(OID4VCIPreAuthGrantType.CREDENTIAL_CONFIGURATION_IDS_CLAIM);
-        if (ids != null) {
-            claims.put(OID4VCIPreAuthGrantType.CREDENTIAL_CONFIGURATION_IDS_CLAIM, ids);
-        }
         clientSessionCtx.setAttribute(CLAIMS_ATTR, claims);
         clientSessionCtx.setAttribute(EXPIRY_ATTR, oldToken.getExp());
         // Kept on rotation, but not part of the claims copied onto the access token.
@@ -238,7 +283,7 @@ public class OID4VCIPreAuthRefreshTokenProvider extends AbstractRefreshTokenProv
         if (claims != null) {
             claims.forEach(accessToken::setOtherClaims);
         }
-        OID4VCIPreAuthConfig config = OID4VCIPreAuthConfig.of(session.getContext().getRealm());
+        OID4VCIConfig config = OID4VCIConfig.of(session.getContext().getRealm());
         if (config.credentialIssuer != null) {
             accessToken.addAudience(config.credentialIssuer);
         }

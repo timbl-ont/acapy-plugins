@@ -542,6 +542,71 @@ async def test_check_token_requires_exchange_key(
 
 
 @pytest.mark.asyncio
+async def test_check_token_issuer_state(monkeypatch, context):
+    """A provider's issuer_state takes the place of the exchange key."""
+
+    class IssuerStateProvider(_builtin_module.BuiltinProvider):
+        def issuer_state(self, ctx, payload):
+            return payload.get("issuer_state")
+
+    provider = IssuerStateProvider()
+    provider.validate_access_token = AsyncMock(
+        return_value=JWTVerifyResult(
+            headers={},
+            payload={"sub": "user-1", "issuer_state": "state-1"},
+            verified=True,
+        )
+    )
+    monkeypatch.setattr(
+        _token_module,
+        "auth_provider_for_entry",
+        MagicMock(return_value=(provider, MagicMock(issuer_url="http://issuer"))),
+    )
+    result = await check_token(context, "Bearer sometoken")
+    assert result.issuer_state == "state-1"
+    assert result.exchange_key is None
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "override, payload, scopes",
+    [
+        # Default: RFC 9068's space-separated scope claim
+        (False, {"scope": "openid cred_a"}, {"openid", "cred_a"}),
+        (False, {"scp": ["cred_a"]}, set()),
+        # A provider can read the scopes elsewhere, e.g. an scp list
+        (True, {"scp": ["cred_a", "cred_b"]}, {"cred_a", "cred_b"}),
+    ],
+)
+async def test_check_token_granted_scopes(
+    monkeypatch, context, override, payload, scopes
+):
+    """The provider's granted_scopes fill AccessTokenResult.scopes."""
+
+    class ScopeProvider(_builtin_module.BuiltinProvider):
+        def issuer_state(self, ctx, payload):
+            return "state-1"
+
+    class ScpProvider(ScopeProvider):
+        def granted_scopes(self, ctx, payload):
+            return frozenset(payload.get("scp", []))
+
+    provider = ScpProvider() if override else ScopeProvider()
+    provider.validate_access_token = AsyncMock(
+        return_value=JWTVerifyResult(
+            headers={}, payload={"sub": "user-1", **payload}, verified=True
+        )
+    )
+    monkeypatch.setattr(
+        _token_module,
+        "auth_provider_for_entry",
+        MagicMock(return_value=(provider, MagicMock(issuer_url="http://issuer"))),
+    )
+    result = await check_token(context, "Bearer sometoken")
+    assert result.scopes == scopes
+
+
+@pytest.mark.asyncio
 async def test_check_token_accepts_published_endpoint_as_htu(
     monkeypatch, context, builtin_issuer_key
 ):
@@ -679,6 +744,7 @@ async def test_issue_cred(monkeypatch, context, dummy_request):
     # Patch check_token to return a mock JWTVerifyResult
     mock_token_result = MagicMock()
     mock_token_result.exchange_key = "refresh_id"
+    mock_token_result.issuer_state = None
     mock_token_result.payload = {
         "sub": "refresh_id",
         "c_nonce": "test_nonce",
@@ -699,6 +765,7 @@ async def test_issue_cred(monkeypatch, context, dummy_request):
     mock_ex_record.notification_id = "notif_id"
     mock_ex_record.credential_subject = {"name": "alice"}
     mock_ex_record.verification_method = "did:example:123#key-1"
+    mock_ex_record.is_authorization_code = False
     mock_ex_record.save = AsyncMock()
     monkeypatch.setattr(
         "oid4vc.public_routes.credential.OID4VCIExchangeRecord.retrieve_by_refresh_id",
@@ -789,13 +856,16 @@ async def test_issue_cred_unknown_configuration_or_identifier(
     monkeypatch, context, dummy_request, field, error
 ):
     """OID4VCI 1.0 §8.3.1.2 error codes for a configuration / identifier not offered."""
-    token_result = MagicMock(exchange_key="refresh_id", payload={"sub": "refresh_id"})
+    token_result = MagicMock(
+        exchange_key="refresh_id", issuer_state=None, payload={"sub": "refresh_id"}
+    )
     monkeypatch.setattr(
         "oid4vc.public_routes.credential.check_token",
         AsyncMock(return_value=token_result),
     )
     ex_record = MagicMock(spec=OID4VCIExchangeRecord)
     ex_record.supported_cred_id = "cred_id"
+    ex_record.is_authorization_code = False
     monkeypatch.setattr(
         "oid4vc.public_routes.credential.OID4VCIExchangeRecord.retrieve_by_refresh_id",
         AsyncMock(return_value=ex_record),

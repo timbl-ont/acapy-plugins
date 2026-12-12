@@ -7,6 +7,11 @@ redeems the plugin-issued code through the redeem endpoint on the plugin's
 admin API. The plugin validates the resulting access tokens locally against
 the realm JWKS.
 
+For the authorization code grant, the wallet sends the offer's
+``issuer_state`` in its authorization request; the extension's
+``oid4vci-issuer-state-mapper`` copies it into the access token, where it
+identifies the exchange.
+
 Authorization server entry settings::
 
     {
@@ -17,6 +22,7 @@ Authorization server entry settings::
       "issuer": "...",     # optional, expected iss (default public_url)
       "audience": "...",   # optional, expected aud (default credential issuer URL)
       "refresh_id_claim": "refresh_id",   # optional
+      "issuer_state_claim": "issuer_state",  # optional
       "require_dpop": true,               # optional
       "redeem_client": {                  # optional: redeem call authentication
         "auth_method": "private_key_jwt", # | client_secret_jwt | client_secret_post
@@ -62,12 +68,28 @@ LOGGER = logging.getLogger(__name__)
 # key, which is not in the JWKS, so they already fail signature verification.)
 ACCESS_TOKEN_TYPES = frozenset({"bearer", "dpop"})
 
+# Keycloak's built-in client scopes, beyond OpenID Connect's standard ones: a
+# realm can give them to any client, so a token can carry them whatever
+# credential it is for.
+KEYCLOAK_DEFAULT_SCOPES = frozenset(
+    {
+        "roles",
+        "web-origins",
+        "acr",
+        "basic",
+        "microprofile-jwt",
+        "organization",
+        "service_account",
+    }
+)
+
 
 class KeycloakProvider(AuthServerProvider):
     """Keycloak realm as the authorization server."""
 
     type = "keycloak"
     supports_redeem = True
+    supports_authorization_code = True
 
     def __init__(self, jwks_cache: JWKSCache | None = None):
         """Initialize the provider."""
@@ -94,6 +116,10 @@ class KeycloakProvider(AuthServerProvider):
         """Advertise the realm as the authorization server."""
         return [self._public_url(ctx)]
 
+    def reserved_scopes(self, ctx: AuthContext) -> frozenset[str]:
+        """Keycloak's built-in client scopes (``KEYCLOAK_DEFAULT_SCOPES``)."""
+        return KEYCLOAK_DEFAULT_SCOPES
+
     def require_dpop(self, ctx: AuthContext) -> bool:
         """DPoP-bound tokens are required unless disabled."""
         return bool(ctx.setting("require_dpop", True))
@@ -101,6 +127,11 @@ class KeycloakProvider(AuthServerProvider):
     def exchange_key(self, ctx: AuthContext, payload: Mapping[str, Any]) -> str | None:
         """The exchange is identified by a session-note claim, not ``sub``."""
         return payload.get(ctx.setting("refresh_id_claim", "refresh_id"))
+
+    def issuer_state(self, ctx: AuthContext, payload: Mapping[str, Any]) -> str | None:
+        """The offer's issuer_state, copied in by the extension's mapper."""
+        value = payload.get(ctx.setting("issuer_state_claim", "issuer_state"))
+        return value if isinstance(value, str) and value else None
 
     async def validate_access_token(
         self, ctx: AuthContext, token: str
@@ -125,7 +156,7 @@ class KeycloakProvider(AuthServerProvider):
         typ = payload.get("typ")
         if not isinstance(typ, str) or typ.lower() not in ACCESS_TOKEN_TYPES:
             raise InvalidTokenError("Token is not an access token")
-        if not self.exchange_key(ctx, payload):
+        if not self.exchange_key(ctx, payload) and not self.issuer_state(ctx, payload):
             raise InvalidTokenError("Token does not reference a credential exchange")
         return JWTVerifyResult(headers=header, payload=payload, verified=True)
 

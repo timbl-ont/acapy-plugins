@@ -1,7 +1,7 @@
 """Credential issuance endpoints for OID4VCI."""
 
 import logging
-from typing import List, Optional
+from typing import Any, Dict, List, Optional
 from urllib.parse import quote
 import json
 
@@ -19,9 +19,11 @@ from aiohttp_apispec import (
 )
 from marshmallow import fields
 
+from ..auth_providers import AccessTokenResult
 from ..config import Config
 from ..cred_processor import BatchIssuance, CredProcessorError, CredProcessors
 from ..dpop import DPOP_HEADER
+from ..identity_claims import required_identity_claims, unmet_identity_claims
 from ..key_attestation import (
     KeyAttestationError,
     KeyAttestationResult,
@@ -58,6 +60,167 @@ async def dereference_cred_offer(request: web.BaseRequest):
             "credential_offer": f"openid-credential-offer://?credential_offer={quote(json.dumps(offer))}",
         }
     )
+
+
+def _request_denied() -> web.HTTPException:
+    """OID4VCI 1.0 §8.3.1.2 credential_request_denied, revealing nothing more."""
+    return oauth_error(400, "credential_request_denied", "Credential request denied.")
+
+
+_MISSING = object()
+
+
+def _check_authorization_code_identity(
+    token_result: AccessTokenResult,
+    ex_record: OID4VCIExchangeRecord,
+    required: Dict[str, Any],
+) -> str:
+    """Check who an authorization code token is for; return its sub.
+
+    - The token must name the exchange by issuer_state, and the exchange must
+      use the authorization code grant (neither grant reaches the other's
+      exchanges).
+    - The exchange's expected_identity must meet the issuer's required
+      identity claims as they are now (an offer made before they changed may
+      not).
+    - Every expected_identity claim must match, so only the person the
+      exchange was created for gets the credential.
+    - The token's sub must match the sub of the first issuance, if any.
+
+    Every failure is the same credential_request_denied.
+    """
+    payload = token_result.payload
+    if not token_result.issuer_state or not ex_record.is_authorization_code:
+        LOGGER.info(
+            "Credential request denied: token and exchange %s use different grants",
+            ex_record.exchange_id,
+        )
+        raise _request_denied()
+
+    expected = ex_record.expected_identity or {}
+    unmet = unmet_identity_claims(expected, required)
+    if unmet:
+        LOGGER.info(
+            "Credential request denied: exchange %s does not bind the required "
+            "identity claims %s",
+            ex_record.exchange_id,
+            ", ".join(unmet),
+        )
+        raise _request_denied()
+    if not expected or any(
+        payload.get(claim, _MISSING) != value for claim, value in expected.items()
+    ):
+        LOGGER.info(
+            "Credential request denied: identity does not match exchange %s",
+            ex_record.exchange_id,
+        )
+        raise _request_denied()
+
+    sub = payload.get("sub")
+    if not isinstance(sub, str) or not sub or ex_record.token_sub not in (None, sub):
+        LOGGER.info(
+            "Credential request denied: token subject does not match exchange %s",
+            ex_record.exchange_id,
+        )
+        raise _request_denied()
+    return sub
+
+
+def _check_token_scope(
+    token_result: AccessTokenResult, supported: SupportedCredential
+) -> None:
+    """The configuration's scope must be one the token grants (RFC 6750 §3.1)."""
+    if supported.scope and supported.scope in token_result.scopes:
+        return
+    cnf = token_result.payload.get("cnf")
+    bound = isinstance(cnf, dict) and cnf.get("jkt")
+    raise oauth_error(
+        403,
+        "insufficient_scope",
+        f"The token's scope does not include {supported.scope}.",
+        www_authenticate="DPoP" if bound else "Bearer",
+    )
+
+
+async def _open_exchange(
+    context, token_result: AccessTokenResult
+) -> tuple[OID4VCIExchangeRecord, SupportedCredential, Optional[str]]:
+    """Find the open exchange a token authorizes, and check the token against it.
+
+    An authorization code token names its exchange by the offer's
+    issuer_state, whose refresh_id still finds the open exchange after a
+    credential refresh. For the authorization code grant, who the token is for
+    is checked before any answer that depends on the exchange's state (issued,
+    replaced, open), so only its holder learns it; then the token's scope.
+
+    Returns the exchange, its credential configuration and, for the
+    authorization code grant, the token's sub.
+    """
+    origin = None
+    refresh_id = token_result.exchange_key
+    token_sub = None
+    try:
+        async with context.profile.session() as session:
+            if token_result.issuer_state:
+                origin = await OID4VCIExchangeRecord.retrieve_by_issuer_state(
+                    session, token_result.issuer_state
+                )
+                if origin is None:
+                    LOGGER.info("Credential request denied: unknown issuer_state")
+                    raise _request_denied()
+                refresh_id = origin.refresh_id
+            try:
+                ex_record = await OID4VCIExchangeRecord.retrieve_by_refresh_id(
+                    session, refresh_id=refresh_id
+                )
+            except StorageNotFoundError:
+                ex_record = None
+
+            authorization_code = origin is not None or (
+                ex_record is not None and ex_record.is_authorization_code
+            )
+            if authorization_code:
+                bound = (
+                    ex_record
+                    or await OID4VCIExchangeRecord.latest_by_refresh_id(
+                        session, refresh_id
+                    )
+                    or origin
+                )
+                required = await required_identity_claims(session, context.profile)
+                token_sub = _check_authorization_code_identity(
+                    token_result, bound, required
+                )
+
+            if ex_record is None:
+                # OID4VCI 1.0 §7.5: a request after the credential was issued
+                # replays its nonce.
+                issued = {
+                    "refresh_id": refresh_id,
+                    "state": OID4VCIExchangeRecord.STATE_ISSUED,
+                }
+                if refresh_id and await OID4VCIExchangeRecord.query(session, issued):
+                    raise oauth_error(
+                        400,
+                        "invalid_nonce",
+                        "Nonce already used; credential was already issued.",
+                    )
+                raise oauth_error(
+                    400, "invalid_credential_request", "No credential offer available."
+                )
+            supported = await SupportedCredential.retrieve_by_id(
+                session, ex_record.supported_cred_id
+            )
+    except StorageNotFoundError as err:
+        raise oauth_error(
+            400, "invalid_credential_request", "No credential offer available."
+        ) from err
+    except (StorageError, BaseModelError) as err:
+        raise oauth_error(400, "invalid_credential_request", err.roll_up) from err
+
+    if authorization_code:
+        _check_token_scope(token_result, supported)
+    return ex_record, supported, token_sub
 
 
 def types_are_subset(request: Optional[List[str]], supported: Optional[List[str]]):
@@ -147,7 +310,6 @@ async def issue_cred(request: web.Request):
         htu=public_request_url(Config.from_settings(context.settings), request),
         published_endpoint="credential_endpoint",
     )
-    refresh_id = token_result.exchange_key
     req_body = await request.json()
     proofs = req_body.get("proofs")
     LOGGER.info(
@@ -159,7 +321,7 @@ async def issue_cred(request: web.Request):
     )
 
     try:
-        return await _issue_cred_inner(context, token_result, refresh_id, req_body)
+        return await _issue_cred_inner(context, token_result, req_body)
     except web.HTTPException as exc:
         if exc.status in (401, 403):
             raise  # propagate auth errors unchanged
@@ -189,7 +351,7 @@ async def issue_cred(request: web.Request):
         return web.json_response(err_body, status=exc.status)
 
 
-async def _issue_cred_inner(context, token_result, refresh_id, req_body):
+async def _issue_cred_inner(context, token_result, req_body):
     """Inner implementation of issue_cred; all errors raised as HTTPException."""
     # OID4VCI 1.0 § 7.2: credential_identifier and format are mutually exclusive.
     # Also accept credential_configuration_id (OID4VCI 1.0 final spec field name).
@@ -213,39 +375,7 @@ async def _issue_cred_inner(context, token_result, refresh_id, req_body):
             "credential_identifier or format is required",
         )
 
-    try:
-        async with context.profile.session() as session:
-            ex_record = await OID4VCIExchangeRecord.retrieve_by_refresh_id(
-                session, refresh_id=refresh_id
-            )
-            if not ex_record:
-                raise StorageNotFoundError("No exchange record found")
-            supported = await SupportedCredential.retrieve_by_id(
-                session, ex_record.supported_cred_id
-            )
-    except StorageNotFoundError as err:
-        # OID4VCI 1.0 §7.5: if the exchange is in STATE_ISSUED (already issued),
-        # a second attempt with the same nonce is a nonce replay → invalid_nonce.
-        try:
-            async with context.profile.session() as session:
-                issued = await OID4VCIExchangeRecord.retrieve_by_tag_filter(
-                    session,
-                    {
-                        "refresh_id": refresh_id,
-                        "state": OID4VCIExchangeRecord.STATE_ISSUED,
-                    },
-                )
-        except Exception:
-            issued = None
-        if issued:
-            raise oauth_error(
-                400, "invalid_nonce", "Nonce already used; credential was already issued."
-            )
-        raise oauth_error(
-            400, "invalid_credential_request", "No credential offer available."
-        ) from err
-    except (StorageError, BaseModelError) as err:
-        raise oauth_error(400, "invalid_credential_request", err.roll_up) from err
+    ex_record, supported, token_sub = await _open_exchange(context, token_result)
 
     if not supported.format:
         raise oauth_error(
@@ -423,6 +553,9 @@ async def _issue_cred_inner(context, token_result, refresh_id, req_body):
 
     async with context.session() as session:
         ex_record.state = OID4VCIExchangeRecord.STATE_ISSUED
+        if token_sub:
+            # Bind the exchange (and its refreshes) to the person who logged in.
+            ex_record.token_sub = token_sub
         # Cause webhook to be emitted
         await ex_record.save(session, reason="Credential issued")
 

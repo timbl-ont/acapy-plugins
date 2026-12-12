@@ -66,8 +66,8 @@ async def setup(context: InjectionContext):
 
     context.injector.bind_instance(CredProcessors, processors)
 
-    # Authorization server providers. Other plugins (e.g. oid4vc_keycloak)
-    # register additional providers into the same registry.
+    # Authorization server providers. Other plugins register additional
+    # providers into the same registry.
     auth_registry = context.inject_or(AuthServerRegistry)
     if not auth_registry:
         auth_registry = AuthServerRegistry()

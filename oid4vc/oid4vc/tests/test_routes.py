@@ -95,6 +95,7 @@ async def test_parse_cred_offer(monkeypatch, context):
     mock_record.refresh_id = "refresh_id"
     mock_record.code = None
     mock_record.state = OID4VCIExchangeRecord.STATE_CREATED
+    mock_record.is_authorization_code = False
     mock_record.save = AsyncMock()
     monkeypatch.setattr(
         "oid4vc.routes.helpers.OID4VCIExchangeRecord.retrieve_by_id",

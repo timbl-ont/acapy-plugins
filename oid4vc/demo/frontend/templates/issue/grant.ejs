@@ -1,0 +1,21 @@
+<% if (locals.holders && holders.length) { %>
+<fieldset class="w3-margin-bottom" style="border: 1px solid #ddd;">
+  <legend class="w3-text-gray">Grant</legend>
+  <input class="w3-radio" type="radio" id="grant-pre-authorized" name="grant" value="pre-authorized_code" checked
+         onchange="document.getElementById('holder-container').style.display = 'none'">
+  <label for="grant-pre-authorized">Pre-authorized code</label>
+  <br>
+  <input class="w3-radio" type="radio" id="grant-authorization-code" name="grant" value="authorization_code"
+         onchange="document.getElementById('holder-container').style.display = 'block'">
+  <label for="grant-authorization-code">Authorization code: the holder logs in</label>
+  <div id="holder-container" style="display: none; margin-top: 10px;">
+    <label class="w3-text-gray" for="holder">Holder</label>
+    <select class="w3-select" name="holder" id="holder">
+      <% holders.forEach((h) => { %>
+      <option value="<%= h.username %>"><%= h.name %>: username <%= h.username %>, password <%= h.password %></option>
+      <% }) %>
+    </select>
+    <small class="w3-text-gray">Only this holder gets the credential: the wallet opens the authorization server's login page, and the holder signs in with this username and password. A credential refresh keeps the original grant.</small>
+  </div>
+</fieldset>
+<% } %>

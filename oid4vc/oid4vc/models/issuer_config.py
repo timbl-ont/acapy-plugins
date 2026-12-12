@@ -5,6 +5,15 @@ from typing import Any, Dict, List, Optional
 from acapy_agent.messaging.models.base_record import BaseRecord, BaseRecordSchema
 from marshmallow import ValidationError, fields
 
+from ..config import validate_required_identity_claims
+
+
+def _validate_required_identity_claims(value: Dict):
+    try:
+        validate_required_identity_claims(value)
+    except ValueError as err:
+        raise ValidationError(str(err)) from err
+
 
 def validate_batch_credential_issuance(value: Dict):
     """Require an integer `batch_size` of 2 or more (OID4VCI §12.2.4)."""
@@ -38,6 +47,9 @@ class IssuerConfiguration(BaseRecord):
         "batch_credential_issuance",
         "display",
     ]
+    # Stored but never published in the issuer metadata.
+    POLICY_ATTRS = ["required_identity_claims"]
+    CONFIG_ATTRS = ISSUER_ATTRS + POLICY_ATTRS
 
     def __init__(
         self,
@@ -53,6 +65,7 @@ class IssuerConfiguration(BaseRecord):
         credential_response_encryption: Optional[Dict] = None,
         batch_credential_issuance: Optional[Dict] = None,
         display: Optional[List[Dict]] = None,
+        required_identity_claims: Optional[Dict[str, Any]] = None,
         new_with_id: bool = False,
         **kwargs,
     ):
@@ -68,6 +81,7 @@ class IssuerConfiguration(BaseRecord):
         self.credential_response_encryption = credential_response_encryption
         self.batch_credential_issuance = batch_credential_issuance
         self.display = display
+        self.required_identity_claims = required_identity_claims
 
     @property
     def configuration_id(self):
@@ -77,7 +91,7 @@ class IssuerConfiguration(BaseRecord):
     @property
     def record_value(self) -> dict:
         """Return dict representation of the exchange record for storage."""
-        return {prop: getattr(self, prop) for prop in self.ISSUER_ATTRS}
+        return {prop: getattr(self, prop) for prop in self.CONFIG_ATTRS}
 
     def issuer_metadata(self, base_url: str) -> dict:
         """Return this record as OID4VCI §12.2.4 Credential Issuer metadata.
@@ -126,12 +140,12 @@ class IssuerConfigurationSchema(BaseRecordSchema):
         fields.Dict(),
         metadata={
             "description": (
-                "Authorization server used for this tenant's pre-authorized code "
-                "flow (the first entry is used). 'type' selects the provider: "
-                "'builtin' (the plugin's own /token, the default when none is "
-                "configured), 'reference' (oid4vc/auth_server; the default for "
-                "entries without 'type'), or 'keycloak' (requires the "
-                "oid4vc_keycloak plugin)."
+                "Authorization server for this tenant's offers (the first entry "
+                "is used). 'type' selects the provider: 'builtin' (the plugin's "
+                "own /token, the default when none is configured), 'reference' "
+                "(oid4vc/auth_server; the default for entries without 'type'), "
+                "or a type another plugin registers, e.g. 'keycloak' "
+                "(oid4vc_keycloak)."
             ),
             "example": [
                 {
@@ -240,5 +254,22 @@ class IssuerConfigurationSchema(BaseRecordSchema):
                     },
                 }
             ]
+        },
+    )
+    required_identity_claims = fields.Dict(
+        keys=fields.Str(),
+        required=False,
+        allow_none=True,
+        validate=_validate_required_identity_claims,
+        metadata={
+            "description": (
+                "Access token claims every authorization_code exchange of this "
+                "tenant must bind to in its expected_identity: claim name to "
+                "value, where null means the controller supplies the value for "
+                "each exchange. Added to the plugin-level "
+                "oid4vci.required_identity_claims. Not published in the issuer "
+                "metadata."
+            ),
+            "example": {"email": None, "email_verified": True},
         },
     )

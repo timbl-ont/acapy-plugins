@@ -134,6 +134,7 @@ services:
       - "3002:3000"
     volumes:
       - ../demo/frontend/index.js:/app/index.js:z
+      - ../demo/frontend/auth:/app/auth:z
       - ../demo/frontend/templates:/app/templates:z
     environment:
       NODE_ENV: development # Set NODE_ENV to 'development'
@@ -157,6 +158,9 @@ services:
       KEYCLOAK_WALLET_CLIENT_ID: ${KEYCLOAK_WALLET_CLIENT_ID:-}
       KEYCLOAK_ATTESTER_JWKS: ${KEYCLOAK_ATTESTER_JWKS:-}
       KEYCLOAK_ATTESTER_JWKS_URL: ${KEYCLOAK_ATTESTER_JWKS_URL:-}
+      # Authorization code flow: your wallet's redirect URI(s), comma separated.
+      # Unset, the demo offers only the pre-authorized code flow.
+      KEYCLOAK_WALLET_REDIRECT_URIS: ${KEYCLOAK_WALLET_REDIRECT_URIS:-}
     depends_on:
       issuer:
         condition: service_healthy

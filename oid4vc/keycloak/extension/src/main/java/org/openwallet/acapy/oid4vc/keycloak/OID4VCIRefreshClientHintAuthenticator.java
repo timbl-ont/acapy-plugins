@@ -32,7 +32,7 @@ import org.keycloak.representations.RefreshToken;
  *       which that authenticator falls back to;</li>
  *   <li>a {@code client_id} the realm doesn't know: only if it is the one the
  *       wallet sent in its token request, recorded in the refresh token
- *       ({@link OID4VCIPreAuthRefreshTokenProvider#WALLET_CLIENT_ID_CLAIM}), it
+ *       ({@link AcapyOID4VCIRefreshTokenProvider#WALLET_CLIENT_ID_CLAIM}), it
  *       replaces the request's {@code client_id} with the token's client. Any other
  *       unknown {@code client_id} is left alone and rejected as usual, so the
  *       refresh token is only accepted with the client_id it was issued for
@@ -74,7 +74,7 @@ public class OID4VCIRefreshClientHintAuthenticator extends AbstractClientAuthent
         }
         KeycloakSession session = context.getSession();
         RefreshToken token = session.tokens().decode(encoded, RefreshToken.class);
-        if (token == null || !OID4VCIPreAuthRefreshTokenProviderFactory.PROVIDER_ID.equals(token.getProvider())
+        if (token == null || !AcapyOID4VCIRefreshTokenProviderFactory.PROVIDER_ID.equals(token.getProvider())
                 || token.getIssuedFor() == null) {
             return;
         }
@@ -84,7 +84,7 @@ public class OID4VCIRefreshClientHintAuthenticator extends AbstractClientAuthent
         }
         if (clientId == null) {
             session.setAttribute(OAuth2Constants.CLIENT_ID, client.getClientId());
-        } else if (clientId.equals(token.getOtherClaims().get(OID4VCIPreAuthRefreshTokenProvider.WALLET_CLIENT_ID_CLAIM))) {
+        } else if (clientId.equals(token.getOtherClaims().get(AcapyOID4VCIRefreshTokenProvider.WALLET_CLIENT_ID_CLAIM))) {
             // "Client Id and Secret" reads client_id from the form before the
             // session attribute. The request's parsed form parameters are cached
             // for the whole request, so replacing the value here is what it sees.

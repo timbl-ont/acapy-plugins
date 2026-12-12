@@ -264,6 +264,8 @@ The Plugin expects the following configuration options. These options can either
   - Plugin-level authorization server (JSON object, see [Authorization Server](#authorization-server)). Used when a tenant has no `authorization_servers` in its `IssuerConfiguration`. Unset means the built-in authorization server.
 - `OID4VCI_MAX_TX_CODE_ATTEMPTS` or `oid4vci.max_tx_code_attempts`
   - Failed `tx_code` attempts allowed per pre-authorized code before the code is locked (default `5`). Each exchange has one code (fetching its offer again returns the same code), so a locked code needs a new exchange.
+- `OID4VCI_REQUIRED_IDENTITY_CLAIMS` or `oid4vci.required_identity_claims`
+  - Access token claims every authorization code exchange must bind to in its `expected_identity`, for all tenants (JSON object of claim name to value; `null` means the controller gives the value for each exchange). For example `{"email": null, "email_verified": true}`. A tenant's `required_identity_claims` in its `IssuerConfiguration` adds to it. See [Identity Claims](#identity-claims).
 
 #### Nonce Handling
 
@@ -290,6 +292,11 @@ entry's `type` selects it:
 | `reference` | `oid4vc/auth_server` | Minted by the AS (`/grants/pre-authorized-code`) | Introspection |
 | `keycloak` | Keycloak + the extension in [`keycloak/`](keycloak/README.md) (requires `--plugin oid4vc_keycloak`) | Minted by the plugin, redeemed by Keycloak on the admin API (`/oid4vci/pre-auth/redeem`) | Local, against the realm JWKS |
 
+Offers with the authorization code grant need a provider that supports it
+(see [Authorization Code Flow](#authorization-code-flow)): `keycloak` does;
+`builtin` and `reference` reject them. To add an authorization server, see
+[Pluggable authorization servers](docs/auth-server-providers.md).
+
 Selection, highest priority first:
 
 1. the tenant's `IssuerConfiguration.authorization_servers[0]`;
@@ -311,6 +318,10 @@ Per-tenant configuration uses the admin API:
 
 - `PUT /oid4vci/issuer/configuration` — create or update the issuer configuration
 - `GET /oid4vci/issuer/configuration` — retrieve the current configuration
+
+Besides `authorization_servers`, the issuer configuration holds the tenant's
+`required_identity_claims` (see `oid4vci.required_identity_claims` above),
+which is not published in the issuer metadata.
 
 Reference authorization server:
 
@@ -466,6 +477,83 @@ When the Controller sets up a Supported Credential record using the Admin API, t
 }
 ```
 
+### Authorization Code Flow
+
+The holder logs in at the authorization server, which gives the wallet an
+access token for the offer. The tenant's authorization server needs a
+provider that supports this grant (see [Authorization Server](#authorization-server));
+how to set the server up is in the provider's documentation, e.g.
+[Keycloak](keycloak/README.md#authorization-code-flow).
+
+1. Give each credential configuration a `scope` (`scope` in the
+   `credential-supported/create` request). Wallets send it in their
+   authorization request (HAIP 1.0 §4.1). It is one OAuth scope value, and
+   configurations of different credential types can't share one. Scopes that
+   any token can carry are rejected: OpenID Connect's `openid`, `profile`,
+   `email`, `address`, `phone` and `offline_access`, and the authorization
+   server's default scopes, which its provider lists.
+2. Create the exchange with the grant and the identity to expect:
+
+   ```json
+   {
+     "supported_cred_id": "...",
+     "credential_subject": {"given_name": "Alice"},
+     "grant": "authorization_code",
+     "expected_identity": {"email": "alice@example.org", "email_verified": true}
+   }
+   ```
+
+   The offer's `authorization_code` grant carries a random `issuer_state`. A
+   credential refresh (`PATCH /oid4vci/credential-refresh/{refresh_id}`) keeps
+   the grant and, unless the request sets another, the `expected_identity`.
+
+At `/credential`, the plugin:
+
+- finds the exchange by the access token's `issuer_state`;
+- checks who logged in: the token must carry every `expected_identity` claim
+  with that exact value. The first issuance records the token's `sub`; later
+  issuances for the exchange (credential refresh) need the same `sub`. A
+  mismatch, like an unknown `issuer_state`, answers
+  `credential_request_denied`. OID4VCI leaves this check to the issuer: the
+  offer is not a secret, and `issuer_state` only finds the exchange;
+- checks that the token grants the configuration's `scope` (403
+  `insufficient_scope` if not).
+
+#### Identity Claims
+
+The claims in `expected_identity` decide who gets the credential, so choose
+claims the holder can't set themselves: ones the authorization server takes
+from the login and users can't edit. Match `email` only together with
+`email_verified: true`. A stable identifier from the login (e.g. a national
+ID number) is stronger than an email address. For Keycloak, see
+[Identity claims](keycloak/README.md#identity-claims).
+
+The issuer can require claims in every authorization code exchange with
+`required_identity_claims`: claim name to value, where `null` means the
+controller gives the value for each exchange and any other value is fixed.
+For example:
+
+```json
+{"email": null, "email_verified": true}
+```
+
+Set it for all tenants with the plugin setting
+`oid4vci.required_identity_claims` (or `OID4VCI_REQUIRED_IDENTITY_CLAIMS`),
+and per tenant in the issuer configuration
+(`PUT /oid4vci/issuer/configuration`). A tenant's claims are added to the
+plugin's: a tenant can fix a value the plugin leaves `null`, but can't drop a
+claim or change a value the plugin fixes. Then:
+
+- creating an exchange or a credential refresh is rejected (400) if
+  `expected_identity` lacks a required claim or has another value for a fixed
+  one. Fixed values it leaves out are added;
+- `/credential` denies an exchange that doesn't meet the claims as they are
+  now (`credential_request_denied`), so offers made before a claim was
+  required stop working; a credential refresh with the claim fixes them.
+
+The setting only makes sure the claims are checked. The authorization server
+still has to put them in the token and keep users from changing them.
+
 ## Contributing
 
 This project is managed using Poetry. To get started:
@@ -541,9 +629,25 @@ Without this, importing `mso_mdoc` will fail with `ModuleNotFoundError: No modul
 ## Not Implemented
 
 - `ldp_vc`
-- Authorization Code Flow
 - Batch Credential Issuance
 - Full DPoP support (RFC 9449) — DPoP tokens are accepted but the proof is not cryptographically verified
 - We're limited to DID Methods that ACA-Py supports for issuance (more can be added by Plugin, e.g. DID Web); `did:sov`, `did:key`
+
+## Known Deviations
+
+From OID4VCI 1.0 and HAIP 1.0, in the plugin. For Keycloak's, see
+[Limitations and open questions](keycloak/README.md#limitations-and-open-questions).
+
+- **`scope` on every credential configuration** (HAIP 1.0 §4.1). HAIP
+  requires a `scope` in the issuer metadata for every credential
+  configuration. The plugin requires one only when an authorization code
+  offer is created; a configuration without a `scope` is still published.
+  For HAIP, give every configuration a `scope`.
+- **A request after issuance answers `invalid_nonce`.** Once an exchange's
+  credential is issued, another credential request with the same access
+  token gets `invalid_nonce`. OID4VCI 1.0 §8.3.1.2 defines that error for a
+  key proof with an invalid `c_nonce`, and §14.3 lets a wallet reuse its
+  access token. A wallet that fetches a new nonce and retries gets the same
+  error.
 
 [oid4vci]: https://openid.net/specs/openid-4-verifiable-credential-issuance-1_0.html

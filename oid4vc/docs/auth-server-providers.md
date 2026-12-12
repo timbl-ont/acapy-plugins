@@ -16,7 +16,7 @@ for credential formats.
 |---|---|---|---|---|---|
 | `builtin` | `BuiltinProvider` | `oid4vc` | random, minted by the plugin | `jwt_verify`, signed with the tenant's own `did:jwk` | `sub` |
 | `reference` | `ReferenceProvider` | `oid4vc` | `POST {private_url}/grants/pre-authorized-code` | RFC 7662 introspection | `sub` |
-| `keycloak` | `KeycloakProvider` | `oid4vc_keycloak` (separate plugin, `keycloak/`) | random, minted by the plugin, redeemed by Keycloak | local, realm JWKS (`iss`, `aud`, `exp`) | `refresh_id` claim |
+| `keycloak` | `KeycloakProvider` | `oid4vc_keycloak` (separate plugin, `keycloak/`) | random, minted by the plugin, redeemed by Keycloak | local, realm JWKS (`iss`, `aud`, `exp`) | `refresh_id` claim; `issuer_state` claim (authorization code) |
 
 Selection (`resolve_auth_provider`), highest priority first:
 
@@ -33,6 +33,10 @@ Each provider covers these parts of the flow:
 | `create_pre_authorized_code` | `routes/helpers.py` `_parse_cred_offer` (offer creation) |
 | `validate_access_token` | `public_routes/token.py` `check_token` |
 | `exchange_key` | `check_token` → `AccessTokenResult.exchange_key` → `/credential` |
+| `supports_authorization_code` | exchange creation (`routes/exchange.py`) and `_parse_cred_offer` |
+| `issuer_state` | `check_token` → `AccessTokenResult.issuer_state` → `/credential` |
+| `granted_scopes` | `check_token` → `AccessTokenResult.scopes` → the `/credential` scope check |
+| `reserved_scopes` | credential configuration create/update (`reject_unusable_scope`), authorization code exchange creation |
 | `require_dpop` | `check_token` |
 | `authorization_servers` | issuer metadata, `openid-configuration` |
 | `serves_token_endpoint` | the plugin `/token` (only `builtin`); `token_endpoint` in the metadata |
@@ -133,16 +137,52 @@ shared between the plugin and Keycloak, which isn't worth the key management.
   OID4VCI wallets send exactly one pre-authorized code token request to the
   AS listed in `authorization_servers`.
 
-## Future: authorization code flow
+## Authorization code flow
 
-The authorization code flow with an upstream IdP uses standard
-Keycloak identity brokering, with **no custom grant type**:
+The plugin makes the offer, with a random `issuer_state`, and checks each
+token at `/credential` (see the plugin's
+[Authorization Code Flow](../README.md#authorization-code-flow)). The
+authorization server does the rest. Its provider sets
+`supports_authorization_code` and implements `issuer_state`, and the server
+must:
+
+- take `issuer_state` from the authorization request, put it in the access
+  token and keep it there on refresh. No spec defines this, so it usually
+  needs a custom mapper or hook;
+- accept each credential configuration's `scope`, from the issuer metadata,
+  and grant it in the token. The provider's `granted_scopes` reads them from
+  the token: by default the space-separated `scope` claim (RFC 9068); a
+  provider for a server that uses `scp` overrides it;
+- put the credential issuer in `aud`, and `sub` and the claims
+  `expected_identity` checks in the token;
+- for HAIP 1.0: require PAR, PKCE `S256`, DPoP and wallet attestation at PAR
+  and the token endpoint, and return `iss` in the authorization response.
+
+Scopes the server gives every token go in `reserved_scopes`, so that no
+credential configuration can use them; the core reserves only OpenID
+Connect's standard scopes.
+
+Binding the identity to the credential data: anyone who intercepts the offer
+could log in as themselves, so the plugin checks the token against the
+exchange's `expected_identity` (claims with exact values, e.g. `email`)
+before issuing, and records the token's `sub` for later refreshes of the
+exchange.
+
+Not covered yet: **wallet-initiated** issuance, where no exchange exists
+until the wallet asks. The plugin would create one from the token identity,
+for example through a controller callback that supplies the subject's data.
+
+### With Keycloak
+
+The issuer-initiated authorization code flow uses standard Keycloak identity
+brokering, with **no custom grant type**. Configuration and details:
+[the Keycloak README](../keycloak/README.md#authorization-code-flow).
 
 ```mermaid
 sequenceDiagram
   participant W as Wallet
   participant K as Keycloak (wallet-facing AS)
-  participant O as Okta (IdP)
+  participant O as Upstream IdP
   participant P as Plugin (issuer / RS)
   W->>K: PAR (ABCA, PKCE, scope, issuer_state)
   W->>K: /authorize
@@ -150,45 +190,27 @@ sequenceDiagram
   O-->>K: id_token
   K-->>W: auth code
   W->>K: /token (ABCA + DPoP + PKCE)
-  K-->>W: DPoP-bound access token
+  K-->>W: DPoP-bound access token (issuer_state, scope, identity claims)
   W->>P: /credential (token + DPoP proof)
 ```
 
 - **The IdP** is registered once as an OIDC identity provider in Keycloak and
   never sees the wallet. An *Identity Provider Redirector* step skips
-  Keycloak's own login page.
-- **Users:** first-broker-login auto-creates a linked shadow user. That is
-  fine here because the IdP knows who the user is. IdP mappers copy the IdP claims
-  into the token.
-- **DPoP, ABCA, PKCE and PAR** are all native Keycloak features for this
-  flow.
-
-Gaps found in the Keycloak source:
-
-1. **`authorization_details`:** with `oid4vc-vci` off, Keycloak's own
-   `openid_credential` processor is not loaded. The extension registers one,
-   but it checks entries against what a redeemed pre-authorized code grants,
-   so it only serves that grant. For the authorization code flow it would
-   need to check entries against the plugin's credential configurations
-   instead (or wallets request credentials by `scope`, each configuration
-   then needs a `scope`, and `/credential` falls back to it).
-2. **`issuer_state`:** Keycloak stores it as the *client*-session note
-   `client_request_param_issuer_state`. The built-in User Session Note mapper
-   only reads *user*-session notes, so a small custom mapper is needed.
-
-Binding the identity to the credential data:
-
-- **Issuer-initiated** (an offer with `issuer_state` = exchange id): the plugin
-  **must** check that the IdP identity in the token matches the exchange's
-  subject. Otherwise anyone who intercepts the offer can log in as themselves
-  and collect someone else's credential.
-- **Wallet-initiated:** no exchange exists yet. The plugin creates one from
-  the token identity, for example through a controller callback that supplies
-  the subject's data.
-
-If users already authenticate through an IdP-protected portal, that portal
-can simply issue a pre-authorized code offer. The authorization code flow
-mainly adds value for wallet-initiated issuance.
+  Keycloak's own login page. First broker login creates a linked user, and
+  IdP mappers copy the IdP claims to it.
+- **DPoP, ABCA, PKCE and PAR** are native Keycloak features for this flow.
+- **`issuer_state`:** the plugin puts a random one in the offer. Keycloak
+  stores it as the *client*-session note `client_request_param_issuer_state`,
+  which the extension's `oid4vci-issuer-state-mapper` copies into the access
+  token (the built-in User Session Note mapper only reads *user*-session
+  notes). The plugin finds the exchange by it.
+- **Credential configurations by `scope`** (HAIP 1.0): each configuration
+  has a `scope`, which the extension copies into the realm as a client scope
+  from the issuer metadata. `authorization_details` stay limited to the
+  pre-authorized code grant, whose processor checks entries against what the
+  redeemed code grants.
+- **Refresh:** the extension's sessionless, key-bound refresh tokens, as for
+  the pre-authorized code grant.
 
 ## References
 

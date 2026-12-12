@@ -2,7 +2,7 @@
 
 ACA-Py's ``jwt_verify`` resolves keys through the wallet and askar, which only
 supports EdDSA and ES256. Tokens issued by an external authorization server
-(e.g. Keycloak, RS256 by default) and DPoP proofs (any asymmetric algorithm)
+(often RS256) and DPoP proofs (any asymmetric algorithm)
 need verification against a bare public JWK. PyJWT (a dependency of
 ``acapy-agent``) does the signature and registered-claim checks; this module
 adds what PyJWT doesn't provide: algorithm/key policy, RFC 7638 thumbprints, an

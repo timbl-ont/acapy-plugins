@@ -19,7 +19,15 @@ A scripted wallet drives the whole flow against the compose stack:
    is rejected;
 7. negative checks: a refresh token presented as an access token; the
    DPoP-bound token used as a Bearer token; the redeem endpoint is absent
-   from the public port and rejects unauthenticated calls on the admin port.
+   from the public port and rejects unauthenticated calls on the admin port;
+8. authorization code flow: a credential configuration with a scope, which
+   Keycloak copies from the issuer metadata (scope sync); an offer with
+   issuer_state for alice. PAR without a wallet attestation is rejected, and
+   a token without the configuration's scope gets no credential. PAR with
+   wallet attestation, PKCE and DPoP; alice logs in; the token carries
+   issuer_state, the scope and her email; the credential is issued, once.
+   An offer for bob is denied to alice. After a credential refresh, the
+   refreshed token gets the new credential.
 
 With E2E_DPOP=false the realm, the wallet client and the plugin are switched
 to DPoP off first, and the same flow runs with Bearer tokens: the refresh
@@ -30,12 +38,15 @@ TEST ONLY: the attester key in attester-demo-key.json is public.
 
 import base64
 import hashlib
+import html
 import json
 import os
+import re
+import secrets
 import sys
 import time
 import uuid
-from urllib.parse import quote
+from urllib.parse import parse_qs, quote, urlencode, urlparse
 
 import requests
 from cryptography.hazmat.primitives import hashes
@@ -51,6 +62,11 @@ TOKEN_TYPE = "DPoP" if DPOP else "Bearer"
 ATTESTER_ISS = "https://attester.demo.example"
 TX_CODE = "493536"
 PRE_AUTH_GRANT = "urn:ietf:params:oauth:grant-type:pre-authorized_code"
+AUTHZ_CODE_GRANT = "authorization_code"
+REDIRECT_URI = "https://wallet.e2e.example/callback"
+# Users of the test realm (username = password)
+ALICE = {"username": "alice", "email": "alice@e2e.example"}
+BOB_EMAIL = "bob@e2e.example"
 
 
 # --- JOSE helpers -------------------------------------------------------------
@@ -176,9 +192,7 @@ def admin(method: str, path: str, **kwargs) -> dict:
     return resp.json()
 
 
-def disable_dpop():
-    """Switch the realm, the wallet client and the plugin to DPoP off."""
-    step("Setup: DPoP off (realm, wallet client, plugin)")
+def keycloak_admin_headers() -> dict:
     token = requests.post(
         f"{KEYCLOAK_URL}/realms/master/protocol/openid-connect/token",
         data={
@@ -190,7 +204,13 @@ def disable_dpop():
         timeout=10,
     )
     token.raise_for_status()
-    headers = {"Authorization": f"Bearer {token.json()['access_token']}"}
+    return {"Authorization": f"Bearer {token.json()['access_token']}"}
+
+
+def disable_dpop():
+    """Switch the realm, the wallet client and the plugin to DPoP off."""
+    step("Setup: DPoP off (realm, wallet client, plugin)")
+    headers = keycloak_admin_headers()
     realm_url = f"{KEYCLOAK_URL}/admin/realms/{REALM}"
 
     realm = requests.get(realm_url, headers=headers, timeout=10).json()
@@ -267,6 +287,321 @@ def create_offer() -> tuple[dict, str, dict]:
 
 def jwt_claims(token: str) -> dict:
     return json.loads(base64.urlsafe_b64decode(token.split(".")[1] + "==").decode())
+
+
+def request_credential(
+    meta: dict, wallet: "Wallet", access_token: str, selector: dict
+) -> requests.Response:
+    """Nonce, then a credential request with a proof from the wallet's holder key."""
+    nonce = expect(requests.post(meta["nonce_endpoint"], timeout=10), 200, "nonce")
+    proof = sign(
+        wallet.holder_key,
+        {"typ": "openid4vci-proof+jwt", "jwk": public_jwk(wallet.holder_key)},
+        {
+            "aud": meta["credential_issuer"],
+            "iat": int(time.time()),
+            "nonce": nonce["c_nonce"],
+        },
+    )
+    endpoint = meta["credential_endpoint"]
+    return requests.post(
+        endpoint,
+        json={**selector, "proofs": {"jwt": [proof]}},
+        headers={
+            "Authorization": f"{TOKEN_TYPE} {access_token}",
+            **dpop_headers(wallet.dpop_key, "POST", endpoint, access_token),
+        },
+        timeout=30,
+    )
+
+
+# --- Authorization code flow ------------------------------------------------------
+
+
+def browse(session: requests.Session, method: str, url: str, **kwargs):
+    """A browser: follow Keycloak's redirects, stop at the wallet's redirect URI.
+
+    Keycloak marks its cookies Secure (SameSite=None); this test talks plain
+    HTTP inside the compose network, so the flag is cleared to keep sending them.
+    """
+    while True:
+        resp = session.request(method, url, allow_redirects=False, timeout=10, **kwargs)
+        for cookie in session.cookies:
+            cookie.secure = False
+        location = resp.headers.get("Location")
+        if (
+            resp.status_code in (302, 303)
+            and location
+            and location.startswith(KEYCLOAK_URL)
+        ):
+            method, url, kwargs = "GET", location, {}
+            continue
+        return resp
+
+
+def authorize(
+    as_meta: dict, wallet: "Wallet", scope: str, issuer_state: str, user: dict
+) -> dict:
+    """PAR, the user's login, and the token request; returns the token response."""
+    par_endpoint = as_meta["pushed_authorization_request_endpoint"]
+    token_endpoint = as_meta["token_endpoint"]
+    verifier = secrets.token_urlsafe(48)
+    state = secrets.token_urlsafe(16)
+    par = expect(
+        requests.post(
+            par_endpoint,
+            data={
+                "response_type": "code",
+                "client_id": CLIENT_ID,
+                "redirect_uri": REDIRECT_URI,
+                "scope": scope,
+                "state": state,
+                "issuer_state": issuer_state,
+                "code_challenge": b64(hashlib.sha256(verifier.encode()).digest()),
+                "code_challenge_method": "S256",
+            },
+            headers={
+                **wallet.attestation_headers(as_meta["issuer"]),
+                **dpop_headers(wallet.dpop_key, "POST", par_endpoint),
+            },
+            timeout=10,
+        ),
+        201,
+        "pushed authorization request",
+    )
+
+    browser = requests.Session()
+    login = browse(
+        browser,
+        "GET",
+        as_meta["authorization_endpoint"]
+        + "?"
+        + urlencode({"client_id": CLIENT_ID, "request_uri": par["request_uri"]}),
+    )
+    form = re.search(r'action="([^"]*login-actions/authenticate[^"]*)"', login.text)
+    assert form, f"no login form: HTTP {login.status_code} {login.text[:300]}"
+    callback = browse(
+        browser,
+        "POST",
+        html.unescape(form.group(1)),
+        data={"username": user["username"], "password": user["username"]},
+    )
+    location = callback.headers.get("Location", "")
+    assert location.startswith(REDIRECT_URI), (
+        f"no redirect to the wallet: HTTP {callback.status_code} "
+        f"{location or callback.text[:300]}"
+    )
+    params = parse_qs(urlparse(location).query)
+    assert params["state"] == [state], params
+    # RFC 9207: the authorization server names itself in the response.
+    assert params["iss"] == [as_meta["issuer"]], params
+    print(f"{user['username']} logged in, authorization code received")
+
+    return expect(
+        requests.post(
+            token_endpoint,
+            data={
+                "grant_type": AUTHZ_CODE_GRANT,
+                "code": params["code"][0],
+                "redirect_uri": REDIRECT_URI,
+                "code_verifier": verifier,
+                "client_id": CLIENT_ID,
+            },
+            headers={
+                **wallet.attestation_headers(as_meta["issuer"]),
+                **dpop_headers(wallet.dpop_key, "POST", token_endpoint),
+            },
+            timeout=10,
+        ),
+        200,
+        "access token",
+    )
+
+
+def authorization_code_flow(meta: dict, as_meta: dict):
+    step("Issuer controller: credential configuration with a scope")
+    did = admin("POST", "/did/jwk/create", json={"key_type": "p256"})["did"]
+    suffix = uuid.uuid4().hex[:8]
+    config_id = f"DemoAuthzCredential-{suffix}"
+    scope = f"demo_authz_{suffix}"
+    supported = admin(
+        "POST",
+        "/oid4vci/credential-supported/create/jwt",
+        json={
+            "cryptographic_binding_methods_supported": ["jwk"],
+            "credential_signing_alg_values_supported": ["ES256"],
+            "format": "jwt_vc_json",
+            "id": config_id,
+            "scope": scope,
+            "credential_definition": {
+                "@context": ["https://www.w3.org/2018/credentials/v1"],
+                "type": ["VerifiableCredential", "DemoAuthzCredential"],
+            },
+        },
+    )
+
+    step("Keycloak: copy the credential scopes from the issuer metadata")
+    synced = expect(
+        requests.post(
+            f"{KEYCLOAK_URL}/admin/realms/{REALM}/oid4vci/scopes/sync",
+            headers=keycloak_admin_headers(),
+            timeout=30,
+        ),
+        200,
+        "scope sync",
+    )
+    assert scope in synced["scopes"], synced
+    assert f"{CLIENT_ID}:{scope}" in synced["attached"], synced
+
+    def create_offer_for(email: str) -> tuple[dict, dict]:
+        exchange_body = {
+            "supported_cred_id": supported["supported_cred_id"],
+            "credential_subject": {"name": "Alice"},
+            "verification_method": f"{did}#0",
+        }
+        exchange = admin(
+            "POST",
+            "/oid4vci/exchange/create",
+            json={
+                **exchange_body,
+                "grant": AUTHZ_CODE_GRANT,
+                "expected_identity": {"email": email},
+            },
+        )
+        offer = admin(
+            "GET",
+            "/oid4vci/credential-offer",
+            params={"exchange_id": exchange["exchange_id"]},
+        )["offer"]
+        assert list(offer["grants"]) == [AUTHZ_CODE_GRANT], offer
+        return offer, {**exchange_body, "refresh_id": exchange["refresh_id"]}
+
+    step(f"Issuer controller: offer with issuer_state for {ALICE['email']}")
+    offer, exchange = create_offer_for(ALICE["email"])
+    print(json.dumps(offer, indent=2))
+    issuer_state = offer["grants"][AUTHZ_CODE_GRANT]["issuer_state"]
+
+    def credential_for(holder: "Wallet", access_token: str) -> requests.Response:
+        return request_credential(
+            meta, holder, access_token, {"credential_configuration_id": config_id}
+        )
+
+    wallet = Wallet()
+
+    step("Negative: pushed authorization request without wallet attestation")
+    par_endpoint = as_meta["pushed_authorization_request_endpoint"]
+    expect(
+        requests.post(
+            par_endpoint,
+            data={
+                "response_type": "code",
+                "client_id": CLIENT_ID,
+                "redirect_uri": REDIRECT_URI,
+                "scope": scope,
+                "issuer_state": issuer_state,
+                "code_challenge": b64(hashlib.sha256(b"verifier").digest()),
+                "code_challenge_method": "S256",
+            },
+            headers=dpop_headers(wallet.dpop_key, "POST", par_endpoint),
+            timeout=10,
+        ),
+        (400, 401),
+        "rejected (client attestation required)",
+    )
+
+    step("Negative: a token without the configuration's scope")
+    unscoped_wallet = Wallet()
+    unscoped = authorize(as_meta, unscoped_wallet, "email", issuer_state, ALICE)
+    expect(
+        credential_for(unscoped_wallet, unscoped["access_token"]),
+        403,
+        "rejected",
+        error="insufficient_scope",
+    )
+
+    step(
+        f"Wallet: PAR (wallet attestation{' + DPoP' if DPOP else ''} + PKCE), "
+        "alice logs in, token request"
+    )
+    token = authorize(as_meta, wallet, scope, issuer_state, ALICE)
+    assert token["token_type"] == TOKEN_TYPE, token["token_type"]
+    claims = jwt_claims(token["access_token"])
+    print("access token claims:", json.dumps(claims, indent=2))
+    assert claims["issuer_state"] == issuer_state, claims
+    assert scope in claims["scope"].split(), claims
+    assert claims["email"] == ALICE["email"], claims
+    assert meta["credential_issuer"] in (
+        claims["aud"] if isinstance(claims["aud"], list) else [claims["aud"]]
+    ), claims
+    refresh_token = token.get("refresh_token")
+    assert refresh_token, "no refresh token issued"
+    assert jwt_claims(refresh_token).get("prov") == "acapy-oid4vci", "refresh provider"
+
+    step(
+        f"Nonce + credential request by credential_configuration_id ({TOKEN_TYPE} token)"
+    )
+    credential = expect(credential_for(wallet, token["access_token"]), 200, "credential")
+    print("credential:", credential["credentials"][0]["credential"][:120], "...")
+
+    step("Negative: a second credential for the same offer")
+    expect(
+        credential_for(wallet, token["access_token"]),
+        400,
+        "no credential: the issuer has not offered a refreshed one",
+    )
+
+    step(f"Negative: an offer for {BOB_EMAIL}, alice logs in")
+    bob_offer, _ = create_offer_for(BOB_EMAIL)
+    bob_wallet = Wallet()
+    bob_token = authorize(
+        as_meta,
+        bob_wallet,
+        scope,
+        bob_offer["grants"][AUTHZ_CODE_GRANT]["issuer_state"],
+        ALICE,
+    )
+    expect(
+        credential_for(bob_wallet, bob_token["access_token"]),
+        400,
+        "rejected (identity does not match the offer)",
+        error="credential_request_denied",
+    )
+
+    step("Issuer controller: credential refresh")
+    refresh_id = exchange.pop("refresh_id")
+    admin(
+        "PATCH",
+        f"/oid4vci/credential-refresh/{refresh_id}",
+        json={**exchange, "credential_subject": {"name": "Alice", "refreshed": True}},
+    )
+
+    step("Refresh (no session: issuer_state and the user's claims carried over)")
+    token_endpoint = as_meta["token_endpoint"]
+    refreshed = expect(
+        requests.post(
+            token_endpoint,
+            data={
+                "grant_type": "refresh_token",
+                "refresh_token": refresh_token,
+                "client_id": CLIENT_ID,
+            },
+            headers={
+                **wallet.attestation_headers(as_meta["issuer"]),
+                **dpop_headers(wallet.dpop_key, "POST", token_endpoint),
+            },
+            timeout=10,
+        ),
+        200,
+        "refreshed token",
+    )
+    refreshed_claims = jwt_claims(refreshed["access_token"])
+    for claim in ("issuer_state", "sub", "email"):
+        assert refreshed_claims[claim] == claims[claim], (claim, refreshed_claims)
+    assert scope in refreshed_claims["scope"].split(), refreshed_claims
+    credential = expect(
+        credential_for(wallet, refreshed["access_token"]), 200, "new credential"
+    )
+    print("credential:", credential["credentials"][0]["credential"][:120], "...")
 
 
 def main():
@@ -391,24 +726,9 @@ def main():
 
     cred_endpoint = meta["credential_endpoint"]
 
-    def request_credential(at: str):
-        nonce = expect(requests.post(meta["nonce_endpoint"], timeout=10), 200, "nonce")
-        proof = sign(
-            wallet.holder_key,
-            {"typ": "openid4vci-proof+jwt", "jwk": public_jwk(wallet.holder_key)},
-            {"aud": issuer, "iat": int(time.time()), "nonce": nonce["c_nonce"]},
-        )
-        return requests.post(
-            cred_endpoint,
-            json={
-                "credential_identifier": credential_identifier,
-                "proofs": {"jwt": [proof]},
-            },
-            headers={
-                "Authorization": f"{TOKEN_TYPE} {at}",
-                **dpop_headers(wallet.dpop_key, "POST", cred_endpoint, at),
-            },
-            timeout=30,
+    def credential_by_identifier(at: str):
+        return request_credential(
+            meta, wallet, at, {"credential_identifier": credential_identifier}
         )
 
     def refresh(rt: str, instance: "Wallet" = wallet) -> requests.Response:
@@ -430,7 +750,7 @@ def main():
         )
 
     step(f"Nonce + credential request ({TOKEN_TYPE} token)")
-    credential = expect(request_credential(access_token), 200, "credential")
+    credential = expect(credential_by_identifier(access_token), 200, "credential")
     print("credential:", credential["credentials"][0]["credential"][:120], "...")
 
     step("Negative: refresh from a different wallet instance")
@@ -449,7 +769,7 @@ def main():
     assert refreshed_claims["authorization_details"] == granted, refreshed_claims
     assert refreshed["refresh_token"] != refresh_token, "refresh token not rotated"
     expect(
-        request_credential(refreshed["access_token"]),
+        credential_by_identifier(refreshed["access_token"]),
         400,
         "no credential: the issuer has not offered a refreshed one",
     )
@@ -464,7 +784,7 @@ def main():
     step("Refresh with the rotated refresh token + new credential")
     rotated = expect(refresh(refreshed["refresh_token"]), 200, "refreshed token")
     credential = expect(
-        request_credential(rotated["access_token"]), 200, "new credential"
+        credential_by_identifier(rotated["access_token"]), 200, "new credential"
     )
     print("credential:", credential["credentials"][0]["credential"][:120], "...")
 
@@ -523,10 +843,12 @@ def main():
         "admin port: rejected without Keycloak's client authentication",
         error="invalid_client",
     )
-    print("\nDone.")
     print(
         f"Offer link: openid-credential-offer://?credential_offer={quote(json.dumps(offer))}"
     )
+
+    authorization_code_flow(meta, as_meta)
+    print("\nDone.")
 
 
 if __name__ == "__main__":

@@ -6,14 +6,14 @@ import org.keycloak.models.KeycloakSessionFactory;
 import org.keycloak.protocol.oidc.refresh.RefreshTokenProvider;
 import org.keycloak.protocol.oidc.refresh.RefreshTokenProviderFactory;
 
-/** Registers {@link OID4VCIPreAuthRefreshTokenProvider}. */
-public class OID4VCIPreAuthRefreshTokenProviderFactory implements RefreshTokenProviderFactory {
+/** Registers {@link AcapyOID4VCIRefreshTokenProvider}. */
+public class AcapyOID4VCIRefreshTokenProviderFactory implements RefreshTokenProviderFactory {
 
-    static final String PROVIDER_ID = "acapy-oid4vci-pre-auth";
+    static final String PROVIDER_ID = "acapy-oid4vci";
 
     @Override
     public RefreshTokenProvider create(KeycloakSession session) {
-        return new OID4VCIPreAuthRefreshTokenProvider(session);
+        return new AcapyOID4VCIRefreshTokenProvider(session);
     }
 
     @Override
@@ -36,7 +36,8 @@ public class OID4VCIPreAuthRefreshTokenProviderFactory implements RefreshTokenPr
     @Override
     public int order() {
         // Ahead of Keycloak's default (0) and OID4VCI (10) providers; supports()
-        // only matches tokens from the pre-authorized code grant.
+        // only matches pre-authorized code tokens and authorization code tokens
+        // of wallet clients that carry an issuer_state.
         return 100;
     }
 }

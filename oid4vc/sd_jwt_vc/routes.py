@@ -25,8 +25,10 @@ from oid4vc.cred_processor import CredProcessors
 from oid4vc.models.supported_cred import (
     SupportedCredential,
     SupportedCredentialSchema,
+    scope_field,
     validate_proof_types_supported,
 )
+from oid4vc.routes import reject_unusable_scope
 from oid4vc.utils import supported_cred_is_unique
 
 
@@ -40,6 +42,7 @@ class SdJwtSupportedCredCreateReq(OpenAPISchema):
     identifier = fields.Str(
         data_key="id", required=True, metadata={"example": "UniversityDegreeCredential"}
     )
+    scope = scope_field()
     cryptographic_binding_methods_supported = fields.List(
         fields.Str(), metadata={"example": ["did"]}
     )
@@ -186,6 +189,7 @@ async def supported_credential_create(request: web.Request):
         raise web.HTTPBadRequest(reason=str(err)) from err
 
     async with profile.session() as session:
+        await reject_unusable_scope(session, record)
         await record.save(session, reason="Save credential supported record.")
 
     return web.json_response(record.serialize())
@@ -211,6 +215,7 @@ async def supported_cred_update_helper(
 
     record.identifier = body.get("identifier", None)
     record.format = body.get("format", None)
+    record.scope = body.get("scope", None)
     record.cryptographic_binding_methods_supported = body.get(
         "cryptographic_binding_methods_supported", None
     )
@@ -224,6 +229,7 @@ async def supported_cred_update_helper(
     record.format_data = {"vct": vct} if vct is not None else {}
     record.vc_additional_data = {"vct": vct, "sd_list": sd_list}
 
+    await reject_unusable_scope(session, record)
     await record.save(session)
     return record
 

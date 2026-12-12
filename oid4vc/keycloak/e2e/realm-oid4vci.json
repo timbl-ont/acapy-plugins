@@ -23,6 +23,36 @@
       "firstName": "OID4VCI",
       "lastName": "Holder",
       "credentials": []
+    },
+    {
+      "username": "alice",
+      "enabled": true,
+      "email": "alice@e2e.example",
+      "emailVerified": true,
+      "firstName": "Alice",
+      "lastName": "Holder",
+      "credentials": [
+        {
+          "type": "password",
+          "value": "alice",
+          "temporary": false
+        }
+      ]
+    },
+    {
+      "username": "bob",
+      "enabled": true,
+      "email": "bob@e2e.example",
+      "emailVerified": true,
+      "firstName": "Bob",
+      "lastName": "Holder",
+      "credentials": [
+        {
+          "type": "password",
+          "value": "bob",
+          "temporary": false
+        }
+      ]
     }
   ],
   "identityProviders": [
@@ -41,22 +71,39 @@
   "clients": [
     {
       "clientId": "demo-wallet",
-      "name": "Demo wallet (attestation-based client authentication)",
+      "name": "Demo wallet (attestation-based client authentication, both flows)",
       "enabled": true,
       "protocol": "openid-connect",
       "publicClient": false,
       "clientAuthenticatorType": "attestation-based",
-      "standardFlowEnabled": false,
+      "standardFlowEnabled": true,
       "implicitFlowEnabled": false,
       "directAccessGrantsEnabled": false,
       "serviceAccountsEnabled": false,
       "fullScopeAllowed": false,
-      "defaultClientScopes": [],
+      "defaultClientScopes": [
+        "basic",
+        "email"
+      ],
       "optionalClientScopes": [],
       "attributes": {
         "attester_trust_idps": "demo-wallet-attester",
-        "dpop.bound.access.tokens": "true"
-      }
+        "dpop.bound.access.tokens": "true",
+        "oid4vci.wallet.client": "true",
+        "require.pushed.authorization.requests": "true",
+        "pkce.code.challenge.method": "S256"
+      },
+      "redirectUris": [
+        "https://wallet.e2e.example/callback"
+      ],
+      "protocolMappers": [
+        {
+          "name": "oid4vci issuer_state",
+          "protocol": "openid-connect",
+          "protocolMapper": "oid4vci-issuer-state-mapper",
+          "config": {}
+        }
+      ]
     }
   ],
   "revokeRefreshToken": true,

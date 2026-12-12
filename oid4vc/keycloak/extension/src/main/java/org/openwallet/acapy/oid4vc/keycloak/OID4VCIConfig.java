@@ -3,6 +3,7 @@ package org.openwallet.acapy.oid4vc.keycloak;
 import java.net.URI;
 import java.net.URISyntaxException;
 
+import org.keycloak.models.ClientModel;
 import org.keycloak.models.RealmModel;
 
 import org.jboss.logging.Logger;
@@ -11,9 +12,9 @@ import org.jboss.logging.Logger;
  * Per-realm configuration, read from realm attributes so each realm (one per
  * issuer tenant) can point at its own plugin instance.
  */
-final class OID4VCIPreAuthConfig {
+final class OID4VCIConfig {
 
-    private static final Logger LOGGER = Logger.getLogger(OID4VCIPreAuthConfig.class);
+    private static final Logger LOGGER = Logger.getLogger(OID4VCIConfig.class);
 
     /**
      * Plugin redeem endpoint on its admin API (required), e.g.
@@ -49,6 +50,23 @@ final class OID4VCIPreAuthConfig {
     static final String HOLDER_USERNAME = "oid4vci.holder.username";
     /** Access token claim carrying the plugin exchange refresh_id (default refresh_id). */
     static final String REFRESH_ID_CLAIM = "oid4vci.refresh.id.claim";
+    /**
+     * Access token claim carrying the Credential Offer's issuer_state in the
+     * authorization code flow (default issuer_state). Must match the plugin's
+     * issuer_state_claim setting.
+     */
+    static final String ISSUER_STATE_CLAIM = "oid4vci.issuer.state.claim";
+    /**
+     * Client attribute marking a wallet client of the authorization code flow
+     * ("true"): it gets the credential scopes and long-lived refresh tokens.
+     */
+    static final String WALLET_CLIENT = "oid4vci.wallet.client";
+    /**
+     * Where the scope sync reads the issuer metadata, e.g. an internal address
+     * (default: the credential issuer's well-known metadata URL). The metadata
+     * must still name the realm's credential issuer.
+     */
+    static final String ISSUER_METADATA_URL = "oid4vci.issuer.metadata.url";
     /** Issue refresh tokens (default true). */
     static final String REFRESH_TOKENS = "oid4vci.refresh.tokens";
     /**
@@ -64,41 +82,51 @@ final class OID4VCIPreAuthConfig {
     final String redeemClientId;
     final String redeemClientSecret;
     final String credentialIssuer;
+    final String issuerMetadataUrl;
     final boolean requireClientAttestation;
     final boolean requireDpop;
     final String anonymousClientId;
     final String holderUsername;
     final String refreshIdClaim;
+    final String issuerStateClaim;
     final int redeemTimeoutMs;
     final boolean refreshTokens;
     final int refreshTokenLifespan;
 
-    private OID4VCIPreAuthConfig(RealmModel realm) {
-        this.redeemUrl = httpUrl(realm, realm.getAttribute(REDEEM_URL));
+    private OID4VCIConfig(RealmModel realm) {
+        this.redeemUrl = httpUrl(realm, REDEEM_URL, realm.getAttribute(REDEEM_URL));
         this.redeemClientAuth = orDefault(realm.getAttribute(REDEEM_CLIENT_AUTH), "private_key_jwt");
         this.redeemClientId = trimToNull(realm.getAttribute(REDEEM_CLIENT_ID));
         this.redeemClientSecret = trimToNull(realm.getAttribute(REDEEM_CLIENT_SECRET));
         this.credentialIssuer = trimToNull(realm.getAttribute(CREDENTIAL_ISSUER));
+        URI metadataUrl = httpUrl(realm, ISSUER_METADATA_URL, realm.getAttribute(ISSUER_METADATA_URL));
+        this.issuerMetadataUrl = metadataUrl == null ? null : metadataUrl.toString();
         this.requireClientAttestation = bool(realm.getAttribute(REQUIRE_CLIENT_ATTESTATION), true);
         this.requireDpop = bool(realm.getAttribute(REQUIRE_DPOP), true);
         this.anonymousClientId = trimToNull(realm.getAttribute(ANONYMOUS_CLIENT_ID));
         this.holderUsername = orDefault(realm.getAttribute(HOLDER_USERNAME), "oid4vci-holder");
         this.refreshIdClaim = orDefault(realm.getAttribute(REFRESH_ID_CLAIM), "refresh_id");
+        this.issuerStateClaim = orDefault(realm.getAttribute(ISSUER_STATE_CLAIM), "issuer_state");
         this.redeemTimeoutMs = intOr(realm.getAttribute(REDEEM_TIMEOUT_MS), 5000);
         this.refreshTokens = bool(realm.getAttribute(REFRESH_TOKENS), true);
         this.refreshTokenLifespan = intOr(realm.getAttribute(REFRESH_TOKEN_LIFESPAN), 31_536_000);
     }
 
-    static OID4VCIPreAuthConfig of(RealmModel realm) {
-        return new OID4VCIPreAuthConfig(realm);
+    static OID4VCIConfig of(RealmModel realm) {
+        return new OID4VCIConfig(realm);
     }
 
     boolean isComplete() {
         return redeemUrl != null && credentialIssuer != null;
     }
 
+    /** Whether the client is a wallet client of the authorization code flow. */
+    static boolean isWalletClient(ClientModel client) {
+        return client != null && bool(client.getAttribute(WALLET_CLIENT), false);
+    }
+
     /** An absolute http(s) URL, or null (logged) when the attribute is unusable. */
-    private static URI httpUrl(RealmModel realm, String value) {
+    private static URI httpUrl(RealmModel realm, String attribute, String value) {
         String trimmed = trimToNull(value);
         if (trimmed == null) {
             return null;
@@ -111,7 +139,7 @@ final class OID4VCIPreAuthConfig {
             }
             return uri;
         } catch (URISyntaxException e) {
-            LOGGER.warnf("Realm '%s': ignoring invalid %s '%s': %s", realm.getName(), REDEEM_URL, trimmed,
+            LOGGER.warnf("Realm '%s': ignoring invalid %s '%s': %s", realm.getName(), attribute, trimmed,
                     e.getReason());
             return null;
         }
