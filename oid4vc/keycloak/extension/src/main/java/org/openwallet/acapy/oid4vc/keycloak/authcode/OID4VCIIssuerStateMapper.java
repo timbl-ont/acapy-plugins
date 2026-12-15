@@ -1,4 +1,4 @@
-package org.openwallet.acapy.oid4vc.keycloak;
+package org.openwallet.acapy.oid4vc.keycloak.authcode;
 
 import java.util.List;
 
@@ -12,6 +12,8 @@ import org.keycloak.protocol.oidc.mappers.OIDCAccessTokenMapper;
 import org.keycloak.protocol.oidc.mappers.TokenIntrospectionTokenMapper;
 import org.keycloak.provider.ProviderConfigProperty;
 import org.keycloak.representations.AccessToken;
+
+import org.openwallet.acapy.oid4vc.keycloak.common.OID4VCIConfig;
 
 /**
  * Access token mapper for wallet clients in the OID4VCI authorization code flow.
@@ -27,16 +29,18 @@ import org.keycloak.representations.AccessToken;
  *       the audience, which the plugin requires. The pre-authorized code grant
  *       adds it in code; standard-flow tokens need this mapper.</li>
  * </ul>
- * Refreshed tokens have no authorization request, so the refresh token provider
- * carries {@code issuer_state} over itself.
+ * For a wallet client, the {@code issuer_state} claim also gets the token a
+ * sessionless refresh token (the {@code acapy-oid4vci} refresh token provider).
+ * Refreshed tokens have no authorization request, so that provider carries
+ * {@code issuer_state} over itself.
  */
 public class OID4VCIIssuerStateMapper extends AbstractOIDCProtocolMapper
         implements OIDCAccessTokenMapper, TokenIntrospectionTokenMapper {
 
     public static final String PROVIDER_ID = "oid4vci-issuer-state-mapper";
     /** Authorization request parameter carrying the Credential Offer's issuer_state. */
-    static final String ISSUER_STATE_PARAM = "issuer_state";
-    static final String ISSUER_STATE_NOTE =
+    private static final String ISSUER_STATE_PARAM = "issuer_state";
+    private static final String ISSUER_STATE_NOTE =
             AuthorizationEndpoint.LOGIN_SESSION_NOTE_ADDITIONAL_REQ_PARAMS_PREFIX + ISSUER_STATE_PARAM;
 
     @Override
@@ -94,7 +98,7 @@ public class OID4VCIIssuerStateMapper extends AbstractOIDCProtocolMapper
     }
 
     /** The issuer_state of the authorization request behind this client session, if any. */
-    static String issuerState(ClientSessionContext clientSessionCtx) {
+    private static String issuerState(ClientSessionContext clientSessionCtx) {
         String issuerState = clientSessionCtx.getClientSession().getNote(ISSUER_STATE_NOTE);
         return issuerState == null || issuerState.isBlank() ? null : issuerState;
     }

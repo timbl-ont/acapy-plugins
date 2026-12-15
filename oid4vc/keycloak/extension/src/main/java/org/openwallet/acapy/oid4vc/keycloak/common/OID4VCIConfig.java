@@ -1,4 +1,4 @@
-package org.openwallet.acapy.oid4vc.keycloak;
+package org.openwallet.acapy.oid4vc.keycloak.common;
 
 import java.net.URI;
 import java.net.URISyntaxException;
@@ -10,9 +10,10 @@ import org.jboss.logging.Logger;
 
 /**
  * Per-realm configuration, read from realm attributes so each realm (one per
- * issuer tenant) can point at its own plugin instance.
+ * issuer tenant) can point at its own plugin instance, and the access token
+ * claims both flows share.
  */
-final class OID4VCIConfig {
+public final class OID4VCIConfig {
 
     private static final Logger LOGGER = Logger.getLogger(OID4VCIConfig.class);
 
@@ -21,77 +22,83 @@ final class OID4VCIConfig {
      * http://issuer:3001/oid4vci/pre-auth/redeem. The same endpoint serves all
      * tenants; the tenant is the credential issuer named in the request.
      */
-    static final String REDEEM_URL = "oid4vci.redeem.url";
+    public static final String REDEEM_URL = "oid4vci.redeem.url";
     /**
      * How Keycloak authenticates to the redeem endpoint: private_key_jwt (default,
      * realm key), client_secret_jwt or client_secret_post.
      */
-    static final String REDEEM_CLIENT_AUTH = "oid4vci.redeem.client.auth";
+    public static final String REDEEM_CLIENT_AUTH = "oid4vci.redeem.client.auth";
     /** Client id presented to the plugin (default: the realm issuer URL). */
-    static final String REDEEM_CLIENT_ID = "oid4vci.redeem.client.id";
+    public static final String REDEEM_CLIENT_ID = "oid4vci.redeem.client.id";
     /** Secret for the client_secret_* methods; may be a ${vault.key} reference. */
-    static final String REDEEM_CLIENT_SECRET = "oid4vci.redeem.client.secret";
+    public static final String REDEEM_CLIENT_SECRET = "oid4vci.redeem.client.secret";
     /**
      * Credential Issuer Identifier of the plugin tenant (required). Added to the
      * access token audience, and names the tenant in redeem requests.
      */
-    static final String CREDENTIAL_ISSUER = "oid4vci.credential.issuer";
+    public static final String CREDENTIAL_ISSUER = "oid4vci.credential.issuer";
     /** Require attestation-based client authentication (default true). */
-    static final String REQUIRE_CLIENT_ATTESTATION = "oid4vci.require.client.attestation";
+    public static final String REQUIRE_CLIENT_ATTESTATION = "oid4vci.require.client.attestation";
     /** Require a DPoP proof and issue DPoP-bound tokens (default true). */
-    static final String REQUIRE_DPOP = "oid4vci.require.dpop";
+    public static final String REQUIRE_DPOP = "oid4vci.require.dpop";
     /**
      * Public client used for wallets that do not present a client attestation.
      * Only honoured when client attestation is not required; unset means such
      * requests are rejected.
      */
-    static final String ANONYMOUS_CLIENT_ID = "oid4vci.anonymous.client.id";
+    public static final String ANONYMOUS_CLIENT_ID = "oid4vci.anonymous.client.id";
     /** Username of the generic, credential-less holder user (default oid4vci-holder). */
-    static final String HOLDER_USERNAME = "oid4vci.holder.username";
+    public static final String HOLDER_USERNAME = "oid4vci.holder.username";
     /** Access token claim carrying the plugin exchange refresh_id (default refresh_id). */
-    static final String REFRESH_ID_CLAIM = "oid4vci.refresh.id.claim";
+    public static final String REFRESH_ID_CLAIM = "oid4vci.refresh.id.claim";
     /**
      * Access token claim carrying the Credential Offer's issuer_state in the
      * authorization code flow (default issuer_state). Must match the plugin's
      * issuer_state_claim setting.
      */
-    static final String ISSUER_STATE_CLAIM = "oid4vci.issuer.state.claim";
+    public static final String ISSUER_STATE_CLAIM = "oid4vci.issuer.state.claim";
     /**
      * Client attribute marking a wallet client of the authorization code flow
      * ("true"): it gets the credential scopes and long-lived refresh tokens.
      */
-    static final String WALLET_CLIENT = "oid4vci.wallet.client";
+    public static final String WALLET_CLIENT = "oid4vci.wallet.client";
     /**
      * Where the scope sync reads the issuer metadata, e.g. an internal address
      * (default: the credential issuer's well-known metadata URL). The metadata
      * must still name the realm's credential issuer.
      */
-    static final String ISSUER_METADATA_URL = "oid4vci.issuer.metadata.url";
+    public static final String ISSUER_METADATA_URL = "oid4vci.issuer.metadata.url";
     /** Issue refresh tokens (default true). */
-    static final String REFRESH_TOKENS = "oid4vci.refresh.tokens";
+    public static final String REFRESH_TOKENS = "oid4vci.refresh.tokens";
     /**
      * Refresh token lifetime in seconds (default one year). Absolute: rotated
      * refresh tokens keep the expiry of the first one.
      */
-    static final String REFRESH_TOKEN_LIFESPAN = "oid4vci.refresh.token.lifespan";
+    public static final String REFRESH_TOKEN_LIFESPAN = "oid4vci.refresh.token.lifespan";
     /** Timeout for the redeem call in milliseconds (default 5000). */
-    static final String REDEEM_TIMEOUT_MS = "oid4vci.redeem.timeout.ms";
+    public static final String REDEEM_TIMEOUT_MS = "oid4vci.redeem.timeout.ms";
 
-    final URI redeemUrl;
-    final String redeemClientAuth;
-    final String redeemClientId;
-    final String redeemClientSecret;
-    final String credentialIssuer;
-    final String issuerMetadataUrl;
-    final boolean requireClientAttestation;
-    final boolean requireDpop;
-    final String anonymousClientId;
-    final String holderUsername;
-    final String refreshIdClaim;
-    final String issuerStateClaim;
-    final int redeemTimeoutMs;
-    final boolean refreshTokens;
-    final int refreshTokenLifespan;
+    /**
+     * Access token claim with the credential configuration ids a pre-authorized
+     * code grants; refresh tokens carry it over.
+     */
+    public static final String CREDENTIAL_CONFIGURATION_IDS_CLAIM = "credential_configuration_ids";
+
+    public final URI redeemUrl;
+    public final String redeemClientAuth;
+    public final String redeemClientId;
+    public final String redeemClientSecret;
+    public final String credentialIssuer;
+    public final String issuerMetadataUrl;
+    public final boolean requireClientAttestation;
+    public final boolean requireDpop;
+    public final String anonymousClientId;
+    public final String holderUsername;
+    public final String refreshIdClaim;
+    public final String issuerStateClaim;
+    public final int redeemTimeoutMs;
+    public final boolean refreshTokens;
+    public final int refreshTokenLifespan;
 
     private OID4VCIConfig(RealmModel realm) {
         this.redeemUrl = httpUrl(realm, REDEEM_URL, realm.getAttribute(REDEEM_URL));
@@ -112,16 +119,16 @@ final class OID4VCIConfig {
         this.refreshTokenLifespan = intOr(realm.getAttribute(REFRESH_TOKEN_LIFESPAN), 31_536_000);
     }
 
-    static OID4VCIConfig of(RealmModel realm) {
+    public static OID4VCIConfig of(RealmModel realm) {
         return new OID4VCIConfig(realm);
     }
 
-    boolean isComplete() {
+    public boolean isComplete() {
         return redeemUrl != null && credentialIssuer != null;
     }
 
     /** Whether the client is a wallet client of the authorization code flow. */
-    static boolean isWalletClient(ClientModel client) {
+    public static boolean isWalletClient(ClientModel client) {
         return client != null && bool(client.getAttribute(WALLET_CLIENT), false);
     }
 

@@ -1,4 +1,4 @@
-package org.openwallet.acapy.oid4vc.keycloak;
+package org.openwallet.acapy.oid4vc.keycloak.preauth;
 
 import java.util.List;
 import java.util.Map;
@@ -17,6 +17,9 @@ import org.keycloak.models.KeycloakSession;
 import org.keycloak.models.RealmModel;
 import org.keycloak.provider.ProviderConfigProperty;
 import org.keycloak.representations.RefreshToken;
+
+import org.openwallet.acapy.oid4vc.keycloak.common.AcapyOID4VCIRefreshTokenProvider;
+import org.openwallet.acapy.oid4vc.keycloak.common.AcapyOID4VCIRefreshTokenProviderFactory;
 
 /**
  * Client identification hint for refresh requests from wallets that got the

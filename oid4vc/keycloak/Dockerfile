@@ -10,7 +10,7 @@ COPY extension/src src
 RUN mvn -q -B package
 
 FROM quay.io/keycloak/keycloak:${KEYCLOAK_VERSION} AS builder
-COPY --from=extension /build/target/keycloak-oid4vci-pre-auth.jar /opt/keycloak/providers/
+COPY --from=extension /build/target/acapy-oid4vc-keycloak.jar /opt/keycloak/providers/
 # DPoP is on by default; client-auth-abca is experimental and must be enabled.
 # Keycloak's own oid4vc-vci / oid4vc-vci-preauth-code features stay off: the
 # latter registers a grant type with the same id as the extension.

@@ -1,4 +1,4 @@
-package org.openwallet.acapy.oid4vc.keycloak;
+package org.openwallet.acapy.oid4vc.keycloak.preauth;
 
 import java.io.IOException;
 import java.util.Arrays;
@@ -43,6 +43,9 @@ import org.keycloak.util.JsonSerialization;
 
 import org.jboss.logging.Logger;
 
+import org.openwallet.acapy.oid4vc.keycloak.common.AcapyOID4VCIRefreshTokenProvider;
+import org.openwallet.acapy.oid4vc.keycloak.common.OID4VCIConfig;
+
 /**
  * OID4VCI pre-authorized code grant backed by the ACA-Py OID4VC plugin.
  * <p>
@@ -69,7 +72,6 @@ public class OID4VCIPreAuthGrantType extends OAuth2GrantTypeBase {
     static final String GRANT_TYPE = "urn:ietf:params:oauth:grant-type:pre-authorized_code";
     static final String CODE_PARAM = "pre-authorized_code";
     static final String TX_CODE_PARAM = "tx_code";
-    static final String CREDENTIAL_CONFIGURATION_IDS_CLAIM = "credential_configuration_ids";
     static final String AUTH_METHOD = "oid4vci-pre-authorized-code";
     /** RFC 9396 §5 error code (Keycloak has no constant for it). */
     static final String INVALID_AUTHORIZATION_DETAILS = "invalid_authorization_details";
@@ -192,7 +194,7 @@ public class OID4VCIPreAuthGrantType extends OAuth2GrantTypeBase {
                 createTokenResponseBuilder(holder, userSession, clientSessionCtx, scope, null);
         AccessToken token = responseBuilder.getAccessToken();
         token.setOtherClaims(config.refreshIdClaim, redemption.refreshId());
-        token.setOtherClaims(CREDENTIAL_CONFIGURATION_IDS_CLAIM, redemption.credentialConfigurationIds());
+        token.setOtherClaims(OID4VCIConfig.CREDENTIAL_CONFIGURATION_IDS_CLAIM, redemption.credentialConfigurationIds());
         token.addAudience(config.credentialIssuer);
         if (authorizationDetails != null) {
             // Also copied into the refresh token, and from it into refreshed tokens.
@@ -210,6 +212,7 @@ public class OID4VCIPreAuthGrantType extends OAuth2GrantTypeBase {
         // their attested key.
         if (config.refreshTokens) {
             if (token.getConfirmation() != null || !client.isPublicClient()) {
+                AcapyOID4VCIRefreshTokenProvider.select(clientSessionCtx);
                 responseBuilder.generateRefreshToken();
             } else {
                 LOGGER.debugf("No refresh token for public client '%s' without a DPoP proof", client.getClientId());

@@ -1,4 +1,4 @@
-package org.openwallet.acapy.oid4vc.keycloak;
+package org.openwallet.acapy.oid4vc.keycloak.preauth;
 
 import java.util.List;
 
@@ -9,6 +9,8 @@ import org.keycloak.models.UserSessionModel;
 import org.keycloak.protocol.oidc.rar.AuthorizationDetailsProcessor;
 import org.keycloak.protocol.oidc.rar.InvalidAuthorizationDetailsException;
 import org.keycloak.representations.AuthorizationDetailsJSONRepresentation;
+
+import org.openwallet.acapy.oid4vc.keycloak.common.OID4VCIConfig;
 
 /**
  * {@code openid_credential} authorization details (RFC 9396, OID4VCI 1.0

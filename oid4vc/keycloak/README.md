@@ -81,7 +81,7 @@ Why it is split this way:
 ```bash
 cd oid4vc/keycloak/extension
 mvn -B package
-cp target/keycloak-oid4vci-pre-auth.jar /opt/keycloak/providers/
+cp target/acapy-oid4vc-keycloak.jar /opt/keycloak/providers/
 ```
 
 Or build the image in [`Dockerfile`](Dockerfile) (`docker build oid4vc/keycloak`).
@@ -96,14 +96,27 @@ at startup that the SPI is internal; this is expected.
 
 The extension registers six providers:
 
-| Class | SPI | Provider id |
-|---|---|---|
-| `OID4VCIPreAuthGrantTypeFactory` | grant type | `urn:ietf:params:oauth:grant-type:pre-authorized_code` |
-| `AcapyOID4VCIRefreshTokenProviderFactory` | refresh token | `acapy-oid4vci` |
-| `OID4VCIRefreshClientHintAuthenticator` | client authenticator | `oid4vci-refresh-client-hint` |
-| `OID4VCIAuthorizationDetailsProcessorFactory` | authorization details (RFC 9396) | `openid_credential` |
-| `OID4VCIIssuerStateMapper` | protocol mapper | `oid4vci-issuer-state-mapper` |
-| `OID4VCIAdminResourceProviderFactory` | admin REST extension | `oid4vci` |
+| Package | Class | SPI | Provider id |
+|---|---|---|---|
+| `preauth` | `OID4VCIPreAuthGrantTypeFactory` | grant type | `urn:ietf:params:oauth:grant-type:pre-authorized_code` |
+| `common` | `AcapyOID4VCIRefreshTokenProviderFactory` | refresh token | `acapy-oid4vci` |
+| `preauth` | `OID4VCIRefreshClientHintAuthenticator` | client authenticator | `oid4vci-refresh-client-hint` |
+| `preauth` | `OID4VCIAuthorizationDetailsProcessorFactory` | authorization details (RFC 9396) | `openid_credential` |
+| `authcode` | `OID4VCIIssuerStateMapper` | protocol mapper | `oid4vci-issuer-state-mapper` |
+| `authcode` | `OID4VCIAdminResourceProviderFactory` | admin REST extension | `oid4vci` |
+
+The packages are under `org.openwallet.acapy.oid4vc.keycloak`:
+
+- `common`: the realm configuration and the refresh token provider, which
+  both flows use;
+- `preauth`: the pre-authorized code grant and its redeem call,
+  `authorization_details` and refresh client hint;
+- `authcode`: the authorization code flow's `issuer_state` mapper and scope
+  sync.
+
+`preauth` and `authcode` use only `common`, and `common` uses neither: the
+refresh token provider decides by the token request and its claims, not by
+calling either flow.
 
 **Renamed refresh token provider.** Earlier builds of the extension
 registered the refresh token provider as `acapy-oid4vci-pre-auth`; it is now
@@ -489,8 +502,9 @@ extension's refresh tokens. Set it up like this (realm JSON):
 
 ### Refresh in the authorization code flow
 
-A wallet client's tokens from an authorization request with `issuer_state`
-get the extension's refresh tokens if they are bound to the wallet's key: a
+A wallet client's tokens that carry `issuer_state` (the
+`oid4vci-issuer-state-mapper` copies it from the authorization request) get
+the extension's refresh tokens if they are bound to the wallet's key: a
 DPoP proof for a public client, or a confidential (e.g. attestation-based)
 client. Otherwise Keycloak issues its own refresh token, which needs the login
 session. The extension's refresh tokens are, as in the pre-authorized code flow

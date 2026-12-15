@@ -1,4 +1,4 @@
-package org.openwallet.acapy.oid4vc.keycloak;
+package org.openwallet.acapy.oid4vc.keycloak.authcode;
 
 import java.util.Map;
 
@@ -39,7 +39,7 @@ import org.jboss.logging.Logger;
  */
 public class OID4VCIAdminResourceProviderFactory implements AdminRealmResourceProviderFactory {
 
-    static final String PROVIDER_ID = "oid4vci";
+    public static final String PROVIDER_ID = "oid4vci";
     private static final long DEFAULT_SYNC_INTERVAL_SECONDS = 300;
 
     private static final Logger LOGGER = Logger.getLogger(OID4VCIAdminResourceProviderFactory.class);

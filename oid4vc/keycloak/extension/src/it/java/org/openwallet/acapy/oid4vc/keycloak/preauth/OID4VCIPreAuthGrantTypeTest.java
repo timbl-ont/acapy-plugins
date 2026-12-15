@@ -1,18 +1,13 @@
-package org.openwallet.acapy.oid4vc.keycloak;
+package org.openwallet.acapy.oid4vc.keycloak.preauth;
 
 import java.io.IOException;
 import java.io.OutputStream;
 import java.net.URI;
-import java.net.URLDecoder;
 import java.net.URLEncoder;
 import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
 import java.nio.charset.StandardCharsets;
-import java.security.KeyPair;
-import java.security.KeyPairGenerator;
-import java.security.spec.ECGenParameterSpec;
-import java.util.Base64;
 import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -24,15 +19,6 @@ import java.util.stream.Collectors;
 import com.sun.net.httpserver.HttpExchange;
 import com.sun.net.httpserver.HttpServer;
 
-import org.keycloak.common.util.Time;
-import org.keycloak.crypto.Algorithm;
-import org.keycloak.crypto.ECDSASignatureSignerContext;
-import org.keycloak.crypto.KeyType;
-import org.keycloak.crypto.KeyUse;
-import org.keycloak.crypto.KeyWrapper;
-import org.keycloak.jose.jwk.JWK;
-import org.keycloak.jose.jwk.JWKBuilder;
-import org.keycloak.jose.jws.JWSBuilder;
 import org.keycloak.representations.idm.AuthenticationExecutionInfoRepresentation;
 import org.keycloak.representations.idm.RealmRepresentation;
 import org.keycloak.testframework.annotations.InjectHttpServer;
@@ -43,17 +29,24 @@ import org.keycloak.testframework.realm.ManagedRealm;
 import org.keycloak.testframework.realm.RealmBuilder;
 import org.keycloak.testframework.realm.RealmConfig;
 import org.keycloak.testframework.realm.UserBuilder;
-import org.keycloak.util.JWKSUtils;
 import org.keycloak.util.JsonSerialization;
 
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+
+import org.openwallet.acapy.oid4vc.keycloak.OID4VCIServerConfig;
+import org.openwallet.acapy.oid4vc.keycloak.OID4VCITestSupport.Wallet;
+import org.openwallet.acapy.oid4vc.keycloak.common.OID4VCIConfig;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.openwallet.acapy.oid4vc.keycloak.OID4VCITestSupport.assertAudience;
+import static org.openwallet.acapy.oid4vc.keycloak.OID4VCITestSupport.claims;
+import static org.openwallet.acapy.oid4vc.keycloak.OID4VCITestSupport.json;
+import static org.openwallet.acapy.oid4vc.keycloak.OID4VCITestSupport.parseForm;
 
 /**
  * Runs the extension in a real Keycloak (test framework distribution mode,
@@ -433,64 +426,5 @@ public class OID4VCIPreAuthGrantTypeTest {
             request.header("DPoP", dpop);
         }
         return http.send(request.build(), HttpResponse.BodyHandlers.ofString());
-    }
-
-    static void assertAudience(Map<?, ?> claims, String expected) {
-        Object aud = claims.get("aud");
-        assertTrue(expected.equals(aud) || (aud instanceof List<?> list && list.contains(expected)),
-                "aud " + aud + " should include " + expected);
-    }
-
-    static Map<?, ?> json(String body) throws IOException {
-        return JsonSerialization.readValue(body, Map.class);
-    }
-
-    static Map<?, ?> claims(String jwt) throws IOException {
-        return JsonSerialization.readValue(Base64.getUrlDecoder().decode(jwt.split("\\.")[1]), Map.class);
-    }
-
-    static Map<String, String> parseForm(String body) {
-        Map<String, String> form = new LinkedHashMap<>();
-        for (String pair : body.split("&")) {
-            int eq = pair.indexOf('=');
-            if (eq > 0) {
-                form.put(URLDecoder.decode(pair.substring(0, eq), StandardCharsets.UTF_8),
-                        URLDecoder.decode(pair.substring(eq + 1), StandardCharsets.UTF_8));
-            }
-        }
-        return form;
-    }
-
-    /** A wallet's DPoP key. */
-    static final class Wallet {
-        private final KeyWrapper key = new KeyWrapper();
-        private final JWK jwk;
-
-        Wallet() throws Exception {
-            KeyPairGenerator generator = KeyPairGenerator.getInstance("EC");
-            generator.initialize(new ECGenParameterSpec("secp256r1"));
-            KeyPair pair = generator.generateKeyPair();
-            key.setKid(UUID.randomUUID().toString());
-            key.setAlgorithm(Algorithm.ES256);
-            key.setType(KeyType.EC);
-            key.setUse(KeyUse.SIG);
-            key.setPrivateKey(pair.getPrivate());
-            key.setPublicKey(pair.getPublic());
-            jwk = JWKBuilder.create().algorithm(Algorithm.ES256).ec(pair.getPublic());
-        }
-
-        String thumbprint() {
-            return JWKSUtils.computeThumbprint(jwk);
-        }
-
-        String dpopProof(String htu) throws Exception {
-            Map<String, Object> claims = new LinkedHashMap<>();
-            claims.put("jti", UUID.randomUUID().toString());
-            claims.put("htm", "POST");
-            claims.put("htu", htu);
-            claims.put("iat", Time.currentTime());
-            return new JWSBuilder().type("dpop+jwt").jwk(jwk).jsonContent(claims)
-                    .sign(new ECDSASignatureSignerContext(key));
-        }
     }
 }

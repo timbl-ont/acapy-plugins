@@ -1,4 +1,4 @@
-package org.openwallet.acapy.oid4vc.keycloak;
+package org.openwallet.acapy.oid4vc.keycloak.common;
 
 import org.keycloak.Config;
 import org.keycloak.models.KeycloakSession;
@@ -9,7 +9,7 @@ import org.keycloak.protocol.oidc.refresh.RefreshTokenProviderFactory;
 /** Registers {@link AcapyOID4VCIRefreshTokenProvider}. */
 public class AcapyOID4VCIRefreshTokenProviderFactory implements RefreshTokenProviderFactory {
 
-    static final String PROVIDER_ID = "acapy-oid4vci";
+    public static final String PROVIDER_ID = "acapy-oid4vci";
 
     @Override
     public RefreshTokenProvider create(KeycloakSession session) {

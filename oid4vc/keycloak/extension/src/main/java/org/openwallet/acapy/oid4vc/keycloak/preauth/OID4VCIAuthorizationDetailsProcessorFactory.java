@@ -1,4 +1,4 @@
-package org.openwallet.acapy.oid4vc.keycloak;
+package org.openwallet.acapy.oid4vc.keycloak.preauth;
 
 import org.keycloak.Config;
 import org.keycloak.common.Profile;

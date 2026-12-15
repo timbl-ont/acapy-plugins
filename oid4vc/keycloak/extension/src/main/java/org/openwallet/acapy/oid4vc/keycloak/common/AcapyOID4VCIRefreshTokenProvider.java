@@ -1,4 +1,4 @@
-package org.openwallet.acapy.oid4vc.keycloak;
+package org.openwallet.acapy.oid4vc.keycloak.common;
 
 import java.nio.charset.StandardCharsets;
 import java.util.HashMap;
@@ -40,14 +40,16 @@ import org.jboss.logging.Logger;
 
 /**
  * Sessionless, long-lived refresh tokens for wallets of the ACA-Py OID4VCI
- * plugin, for tokens from
+ * plugin, for tokens
  * <ul>
- *   <li>the pre-authorized code grant ({@link OID4VCIPreAuthGrantType}), and</li>
- *   <li>the authorization code grant, for wallet clients (client attribute
- *       {@value OID4VCIConfig#WALLET_CLIENT}) whose authorization
- *       request carried the Credential Offer's {@code issuer_state}. Offline
- *       tokens are left to Keycloak.</li>
+ *   <li>of a token request that selects this provider ({@link #select}), as the
+ *       pre-authorized code grant does, and</li>
+ *   <li>of the authorization code grant to wallet clients (client attribute
+ *       {@value OID4VCIConfig#WALLET_CLIENT}) whose access token carries the
+ *       Credential Offer's {@code issuer_state} (the issuer_state mapper puts it
+ *       there). Offline tokens are left to Keycloak.</li>
  * </ul>
+ * It uses neither flow's classes, only the token claims they produce.
  * Follows the design of Keycloak's own OID4VCI refresh token provider, without
  * depending on Keycloak's experimental OID4VC features:
  * <ul>
@@ -73,10 +75,11 @@ import org.jboss.logging.Logger;
  * Revoking a refresh token (revocation endpoint) marks its whole family revoked.
  * <p>
  * A wallet that sent a {@code client_id} the realm doesn't know got the
- * anonymous client; that {@code client_id} is recorded in the refresh token
- * ({@value #WALLET_CLIENT_ID_CLAIM}) so the wallet can refresh with it
- * ({@link OID4VCIRefreshClientHintAuthenticator}). It is not copied into access
- * tokens.
+ * anonymous client; the token request passes that {@code client_id} on
+ * ({@link #WALLET_CLIENT_ID_ATTR}) and it is kept in the refresh token
+ * ({@value #WALLET_CLIENT_ID_CLAIM}) so the wallet can refresh with it (the
+ * pre-authorized code grant's refresh client hint authenticator). It is not
+ * copied into access tokens.
  * <p>
  * The rotation logic ({@link #validateTokenReuseForRefresh}, the rotation
  * record and its lock id) is adapted from Keycloak 26.8.0's
@@ -88,11 +91,13 @@ import org.jboss.logging.Logger;
 public class AcapyOID4VCIRefreshTokenProvider extends AbstractRefreshTokenProvider {
 
     /** Client session context attribute marking requests handled by this provider. */
-    static final String MARKER = AcapyOID4VCIRefreshTokenProvider.class.getName();
+    private static final String MARKER = AcapyOID4VCIRefreshTokenProvider.class.getName();
     /** Refresh token claim: the unregistered client_id the wallet sent in the token request. */
-    static final String WALLET_CLIENT_ID_CLAIM = "wallet_client_id";
+    public static final String WALLET_CLIENT_ID_CLAIM = "wallet_client_id";
     /** Client session context attribute carrying {@link #WALLET_CLIENT_ID_CLAIM} to the new refresh token. */
-    static final String WALLET_CLIENT_ID_ATTR = MARKER + ".walletClientId";
+    public static final String WALLET_CLIENT_ID_ATTR = MARKER + ".walletClientId";
+    /** Authentication method of the transient user session of a refresh. */
+    private static final String REFRESH_AUTH_METHOD = "oid4vci-refresh";
     private static final String CLAIMS_ATTR = MARKER + ".claims";
     private static final String EXPIRY_ATTR = MARKER + ".exp";
     private static final String ROTATION_KEY_PREFIX = MARKER.toLowerCase() + ".rotation.";
@@ -117,22 +122,35 @@ public class AcapyOID4VCIRefreshTokenProvider extends AbstractRefreshTokenProvid
         return AcapyOID4VCIRefreshTokenProviderFactory.PROVIDER_ID;
     }
 
+    /**
+     * Selects this provider for the refresh token of a token request, as the
+     * pre-authorized code grant does. Call before generating the refresh token.
+     */
+    public static void select(ClientSessionContext clientSessionCtx) {
+        clientSessionCtx.setAttribute(MARKER, Boolean.TRUE);
+    }
+
     // --- Initial issuance and rotation -------------------------------------------------------------------------
 
     @Override
     public boolean supports(InitialRefreshTokenContext ctx) {
         ClientSessionContext clientSessionCtx = ctx.clientSessionCtx();
-        String grantType = clientSessionCtx.getAttribute(Constants.GRANT_TYPE, String.class);
-        if (OID4VCIPreAuthGrantType.GRANT_TYPE.equals(grantType)
-                || Boolean.TRUE.equals(clientSessionCtx.getAttribute(MARKER, Boolean.class))) {
+        // Selected by the token request (select), or one of this provider's own refreshes.
+        if (Boolean.TRUE.equals(clientSessionCtx.getAttribute(MARKER, Boolean.class))) {
             return true;
         }
+        String grantType = clientSessionCtx.getAttribute(Constants.GRANT_TYPE, String.class);
         ClientModel client = clientSessionCtx.getClientSession().getClient();
-        return OAuth2Constants.AUTHORIZATION_CODE.equals(grantType)
-                && !ctx.offlineTokenRequested()
-                && OID4VCIConfig.isWalletClient(client)
-                && OID4VCIIssuerStateMapper.issuerState(clientSessionCtx) != null
-                && OID4VCIConfig.of(clientSessionCtx.getClientSession().getRealm()).refreshTokens
+        if (!OAuth2Constants.AUTHORIZATION_CODE.equals(grantType)
+                || ctx.offlineTokenRequested()
+                || !OID4VCIConfig.isWalletClient(client)) {
+            return false;
+        }
+        // Keycloak maps the access token before it asks for the refresh token,
+        // so the issuer_state claim is there if the authorization request had one.
+        OID4VCIConfig config = OID4VCIConfig.of(clientSessionCtx.getClientSession().getRealm());
+        return config.refreshTokens
+                && ctx.responseBuilder().getAccessToken().getOtherClaims().get(config.issuerStateClaim) != null
                 // A public client's sessionless refresh token must be bound to its
                 // DPoP key (RFC 9449 §5); without one, Keycloak's session-bound
                 // refresh token applies. Confidential (e.g. attestation-based)
@@ -144,7 +162,7 @@ public class AcapyOID4VCIRefreshTokenProvider extends AbstractRefreshTokenProvid
     public RefreshToken generateRefreshToken(InitialRefreshTokenContext ctx) throws RefreshTokenException {
         if (ctx.offlineTokenRequested()) {
             throw new RefreshTokenException(OAuthErrorException.INVALID_REQUEST,
-                    "offline_access is not supported with the pre-authorized code grant");
+                    "offline_access is not supported for this grant");
         }
         ClientSessionContext clientSessionCtx = ctx.clientSessionCtx();
         AccessToken accessToken = ctx.responseBuilder().getAccessToken();
@@ -201,9 +219,9 @@ public class AcapyOID4VCIRefreshTokenProvider extends AbstractRefreshTokenProvid
         if (issuerState != null) {
             claims.put(config.issuerStateClaim, issuerState);
         }
-        Object ids = source.get(OID4VCIPreAuthGrantType.CREDENTIAL_CONFIGURATION_IDS_CLAIM);
+        Object ids = source.get(OID4VCIConfig.CREDENTIAL_CONFIGURATION_IDS_CLAIM);
         if (ids != null) {
-            claims.put(OID4VCIPreAuthGrantType.CREDENTIAL_CONFIGURATION_IDS_CLAIM, ids);
+            claims.put(OID4VCIConfig.CREDENTIAL_CONFIGURATION_IDS_CLAIM, ids);
         }
         return claims;
     }
@@ -253,7 +271,7 @@ public class AcapyOID4VCIRefreshTokenProvider extends AbstractRefreshTokenProvid
 
         UserSessionModel userSession = new UserSessionManager(session).createUserSession(
                 authSession.getParentSession().getId(), realm, user, user.getUsername(),
-                connection.getRemoteHost(), OID4VCIPreAuthGrantType.AUTH_METHOD + "-refresh", false, null, null,
+                connection.getRemoteHost(), REFRESH_AUTH_METHOD, false, null, null,
                 UserSessionModel.SessionPersistenceState.TRANSIENT);
         event.session(userSession);
 

@@ -1,4 +1,4 @@
-package org.openwallet.acapy.oid4vc.keycloak;
+package org.openwallet.acapy.oid4vc.keycloak.preauth;
 
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
@@ -24,6 +24,8 @@ import org.keycloak.vault.VaultStringSecret;
 import org.apache.http.client.config.RequestConfig;
 
 import org.jboss.logging.Logger;
+
+import org.openwallet.acapy.oid4vc.keycloak.common.OID4VCIConfig;
 
 /**
  * Back-channel call to the plugin's redeem endpoint on its admin API.

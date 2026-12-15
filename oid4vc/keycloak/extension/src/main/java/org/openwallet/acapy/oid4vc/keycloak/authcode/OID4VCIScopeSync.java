@@ -1,4 +1,4 @@
-package org.openwallet.acapy.oid4vc.keycloak;
+package org.openwallet.acapy.oid4vc.keycloak.authcode;
 
 import java.io.IOException;
 import java.io.InputStream;
@@ -31,6 +31,8 @@ import org.apache.http.client.config.RequestConfig;
 import org.apache.http.client.methods.CloseableHttpResponse;
 import org.apache.http.client.methods.HttpGet;
 import org.jboss.logging.Logger;
+
+import org.openwallet.acapy.oid4vc.keycloak.common.OID4VCIConfig;
 
 /**
  * Copies the credential scopes of the issuer's metadata into the realm.

@@ -5,10 +5,10 @@
   <modelVersion>4.0.0</modelVersion>
 
   <groupId>org.openwallet.acapy</groupId>
-  <artifactId>keycloak-oid4vci-pre-auth</artifactId>
+  <artifactId>acapy-oid4vc-keycloak</artifactId>
   <version>0.1.0</version>
   <packaging>jar</packaging>
-  <name>Keycloak OID4VCI pre-authorized code grant for the ACA-Py OID4VC plugin</name>
+  <name>Keycloak extension for the ACA-Py OID4VC plugin</name>
 
   <properties>
     <!-- The grant type and refresh token SPIs are internal to Keycloak: keep
@@ -59,7 +59,7 @@
   </dependencies>
 
   <build>
-    <finalName>keycloak-oid4vci-pre-auth</finalName>
+    <finalName>acapy-oid4vc-keycloak</finalName>
     <testSourceDirectory>${it.source.directory}</testSourceDirectory>
     <testResources>
       <testResource>

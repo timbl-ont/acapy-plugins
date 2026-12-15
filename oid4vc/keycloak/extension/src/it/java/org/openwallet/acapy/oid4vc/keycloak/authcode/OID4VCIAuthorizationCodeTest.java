@@ -1,4 +1,4 @@
-package org.openwallet.acapy.oid4vc.keycloak;
+package org.openwallet.acapy.oid4vc.keycloak.authcode;
 
 import java.io.IOException;
 import java.io.OutputStream;
@@ -48,7 +48,10 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Disabled;
 import org.junit.jupiter.api.Test;
 
-import org.openwallet.acapy.oid4vc.keycloak.OID4VCIPreAuthGrantTypeTest.Wallet;
+import org.openwallet.acapy.oid4vc.keycloak.OID4VCIServerConfig;
+import org.openwallet.acapy.oid4vc.keycloak.OID4VCITestSupport.Wallet;
+import org.openwallet.acapy.oid4vc.keycloak.common.AcapyOID4VCIRefreshTokenProviderFactory;
+import org.openwallet.acapy.oid4vc.keycloak.common.OID4VCIConfig;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
@@ -56,9 +59,10 @@ import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
-import static org.openwallet.acapy.oid4vc.keycloak.OID4VCIPreAuthGrantTypeTest.assertAudience;
-import static org.openwallet.acapy.oid4vc.keycloak.OID4VCIPreAuthGrantTypeTest.claims;
-import static org.openwallet.acapy.oid4vc.keycloak.OID4VCIPreAuthGrantTypeTest.json;
+import static org.openwallet.acapy.oid4vc.keycloak.OID4VCITestSupport.assertAudience;
+import static org.openwallet.acapy.oid4vc.keycloak.OID4VCITestSupport.claims;
+import static org.openwallet.acapy.oid4vc.keycloak.OID4VCITestSupport.json;
+import static org.openwallet.acapy.oid4vc.keycloak.OID4VCITestSupport.parseForm;
 
 /**
  * The authorization code flow of a wallet client: the scope sync from the
@@ -524,7 +528,7 @@ public class OID4VCIAuthorizationCodeTest {
         String location = response.headers().firstValue("Location").orElse("");
         assertTrue(location.startsWith(REDIRECT_URI + "?"), response.statusCode() + " " + location);
         // Keycloak reports a rejected entry at the authorization endpoint as invalid_request
-        Map<String, String> error = OID4VCIPreAuthGrantTypeTest.parseForm(URI.create(location).getRawQuery());
+        Map<String, String> error = parseForm(URI.create(location).getRawQuery());
         assertEquals("invalid_request", error.get("error"), location);
         assertTrue(error.get("error_description").contains("only supported with the pre-authorized code grant"),
                 location);
@@ -574,7 +578,7 @@ public class OID4VCIAuthorizationCodeTest {
         }
         String location = response.headers().firstValue("Location").orElse("");
         assertTrue(location.startsWith(REDIRECT_URI + "?"), response.statusCode() + " " + location);
-        Map<String, String> params = OID4VCIPreAuthGrantTypeTest.parseForm(URI.create(location).getRawQuery());
+        Map<String, String> params = parseForm(URI.create(location).getRawQuery());
         String code = params.get("code");
         assertNotNull(code, location);
         return new Code(issuerState, params.get("iss"), code, verifier, loginShown);

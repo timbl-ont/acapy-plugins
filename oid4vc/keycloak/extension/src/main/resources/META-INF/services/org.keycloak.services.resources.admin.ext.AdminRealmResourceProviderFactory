@@ -1,1 +1,1 @@
-org.openwallet.acapy.oid4vc.keycloak.OID4VCIAdminResourceProviderFactory
+org.openwallet.acapy.oid4vc.keycloak.authcode.OID4VCIAdminResourceProviderFactory
