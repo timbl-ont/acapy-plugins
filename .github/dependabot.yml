@@ -540,7 +540,7 @@ updates:
 
   # Maintain dependencies for docker
   - package-ecosystem: "docker"
-    directory: "/oid4vci/demo/frontend"
+    directory: "/oid4vc/demo/app"
     schedule:
       interval: "weekly"
       day: "monday"

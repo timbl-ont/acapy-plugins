@@ -44,3 +44,6 @@ Thumbs.db
 # Test Results
 test-results/
 playwright-report/
+
+# zrok launcher runtime state (pid/url/log)
+.zrok-state/

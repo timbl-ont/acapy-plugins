@@ -1,0 +1,8 @@
+version: 3
+tunnels:
+  # The proxy routes the issuer, auth server and demo UI by path through one
+  # hostname, avoiding cross-host HTTP/2 connection reuse.
+  issuer:
+    proto: http
+    addr: proxy:8080
+    # domain: your-custom-domain

@@ -57,7 +57,7 @@ liveliness_check () {
         done
 }
 
-# A preset TENANT_ISSUER_BASE_URL (the demo passes it from demo.sh) skips the tunnel lookup.
+# A preset TENANT_ISSUER_BASE_URL (the demo launchers pass it) skips the tunnel lookup.
 [ -n "$TENANT_ISSUER_BASE_URL" ] || liveliness_check "${TUNNEL_ENDPOINT}"
 
 # Get the authserver tunnel public URL using jq

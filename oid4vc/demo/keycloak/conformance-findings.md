@@ -1,7 +1,7 @@
 # OID4VCI conformance findings (running)
 
 Issuer under test: ACA-Py OID4VC plugin (`modular-keycloak` branch) with Keycloak as the
-authorization server, via `demo-keycloak`.
+authorization server, via `demo/keycloak`.
 
 **Plan:** OpenID for Verifiable Credential Issuance 1.0 Final: Test an issuer – alpha
 tests (`oid4vci-1_0-issuer-test-plan`), plan `kVTR0KuqH9XtY`.
@@ -9,7 +9,7 @@ tests (`oid4vci-1_0-issuer-test-plan`), plan `kVTR0KuqH9XtY`.
 **Run 1 (all 14 modules):** F2 (x5chain) in every issuing module; F5 in modules 12–13.
 
 **Run 2 (after the demo rebuild with the new certificates and the F5 fix):** all modules
-pass except module 4 (F3, open); modules 7 and 10 skip (features not supported).
+pass except module 4 (F3, open); modules 7 and 10 skip (F7 not supported, F6 not configured).
 
 **Variants:** `vci`, `mdoc`, `pre_authorization_code`, `issuer_initiated`, `simple`,
 `private_key_jwt`, `dpop`, `unsigned`, `plain` (credential response encryption).
@@ -17,7 +17,7 @@ pass except module 4 (F3, open); modules 7 and 10 skip (features not supported).
 **Setup:** credential configuration `org.iso.18013.5.1.mDL`; Keycloak realm per demo
 tenant with suite clients `oidf-conformance-1` / `-2` (`private_key_jwt`, ES256);
 static `tx_code` `000000` (offers have no `tx_code`); offers pushed with
-`python3 demo-keycloak/conformance_push_offer.py`.
+`python3 demo/keycloak/conformance_push_offer.py`.
 
 ## Status
 
@@ -35,7 +35,7 @@ endpoints, new IACA trust anchor).
 | 7 | batch-issuance | SKIPPED | SKIPPED | F7 (not supported) |
 | 8 | fail-invalid-nonce | PASSED | PASSED | |
 | 9 | fail-invalid-jwt-proof-signature | PASSED | PASSED | |
-| 10 | fail-invalid-key-attestation-signature | SKIPPED | SKIPPED | F6 (not supported) |
+| 10 | fail-invalid-key-attestation-signature | SKIPPED | SKIPPED | F6 (not configured) |
 | 11 | fail-missing-proof | PASSED | PASSED | |
 | 12 | fail-unknown-credential-configuration | FAILED | PASSED | F5 fixed |
 | 13 | fail-unknown-credential-identifier | FAILED | PASSED | F5 fixed |
@@ -50,7 +50,7 @@ endpoints, new IACA trust anchor).
 | F3 | 2 × Failure | Plugin (`/credential`) | Repeat credential requests with the same access token rejected | Open (pre-existing on `main`) |
 | F4 | Warning | Deployment (ngrok) | TLS 1.2 cipher outside BCP 195 accepted | Not the plugin |
 | F5 | Failure | Plugin (`/credential`) | Non-standard error codes for unknown configuration / identifier | Fixed; verified in run 2 |
-| F6 | Skipped | Plugin (not supported) | Key attestation (`key_attestations_required`) | Not supported |
+| F6 | Skipped | Demo configuration | Key attestation (`key_attestations_required`) | Supported (`b9c4a957`); not re-run |
 | F7 | Skipped | Plugin (not supported) | Batch issuance (`batch_credential_issuance`) | Not supported (permitted) |
 
 ### F1 – Undefined parameter in credential issuer metadata (fixed)
@@ -65,7 +65,7 @@ endpoints, new IACA trust anchor).
   parameter the spec does not define. The same warning also listed
   `cryptographic_binding_methods_supported` and `proof_types_supported` as unexpected,
   a side effect of the undefined member.
-- **Fix:** removed `alt_text` from `background_image` in `demo/frontend/index.js`
+- **Fix:** removed `alt_text` from `background_image` in `demo/app/src/init.js`
   (`logo.alt_text` is still fine). After the demo restart, both metadata tests pass.
 
 ### F2 – Trust anchor included in the mdoc x5chain (fixed)
@@ -127,7 +127,7 @@ endpoints, new IACA trust anchor).
   `unknown_credential_identifier`; unit tests added for both. Modules 12 and 13 pass in
   run 2.
 
-### F6 – Key attestation not supported (skipped)
+### F6 – Key attestation not configured (skipped)
 
 - **Module:** fail-invalid-key-attestation-signature (module 10), skipped in both runs: "This
   test requires key attestation. The selected credential configuration uses 'jwt' proof
@@ -135,7 +135,9 @@ endpoints, new IACA trust anchor).
 - Run 2 also has a FAILED instance: an offer was pushed after the test had already finished
   as skipped ("Illegal test state change: FINISHED -> RUNNING"); the rerun skipped cleanly.
   Don't push an offer to this module.
-- Revisit when the issuer supports key attestation.
+- The plugin now supports the `attestation` proof type (`b9c4a957`, #3745). To run this
+  module, set `KEY_ATTESTATION_REQUIRED=true` and trust the suite's key attestation signer
+  through `KEY_ATTESTATION_*` (see [the Reference AS demo](../reference-as/README.md#wallet-and-key-attestation)).
 
 ### F7 – Batch issuance not supported (skipped)
 

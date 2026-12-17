@@ -17,7 +17,7 @@ Usage:
     python3 conformance_push_offer.py --alias my-alias
     python3 conformance_push_offer.py --print-only   # create the offer, don't push
 
-Standard library only. The demo stack (demo-keycloak) must be running.
+Standard library only. The Keycloak demo stack must be running.
 """
 
 import argparse

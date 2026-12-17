@@ -1,0 +1,7 @@
+# One public hostname avoids cross-host HTTP/2 connection reuse by wallets.
+version: 3
+tunnels:
+  issuer:
+    proto: http
+    addr: proxy:8080
+    # domain: your-custom-domain

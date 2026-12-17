@@ -18,7 +18,7 @@ a Keycloak user per holder.
 | [`oid4vc_keycloak/`](../../oid4vc_keycloak) | ACA-Py plugin that registers the `keycloak` authorization server provider with the OID4VC plugin |
 | [`Dockerfile`](Dockerfile) | Keycloak image with the extension installed and the required features enabled |
 | [`e2e/`](e2e) | End-to-end test: Keycloak + issuer + a scripted wallet |
-| [`../../demo-keycloak`](../../demo-keycloak/README.md) | The UI demo with Keycloak as its authorization server |
+| [`demo/keycloak`](../../demo/keycloak/README.md) | The UI demo with Keycloak as its authorization server |
 
 ## How it works
 
@@ -193,7 +193,7 @@ automatically.
 [`e2e/realm-oid4vci.json`](e2e/realm-oid4vci.json) is a complete, importable
 example. The main demo builds a realm per tenant through the Keycloak admin
 API (`initializeKeycloak()` in
-[`../../demo/frontend/index.js`](../../demo/frontend/index.js)).
+[`demo/app/src/init.js`](../../demo/app/src/init.js)).
 
 The access token carries:
 
@@ -520,7 +520,7 @@ public half is trusted by the test realm. Never reuse it.
 
 ## Demo with a real wallet
 
-[`../../demo-keycloak`](../../demo-keycloak/README.md) is the UI demo (JWT, SD-JWT
+[`demo/keycloak`](../../demo/keycloak/README.md) is the UI demo (JWT, SD-JWT
 and mdoc issuance) with Keycloak as the authorization server instead of the
 reference authorization server.
 

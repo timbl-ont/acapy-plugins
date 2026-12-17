@@ -34,25 +34,27 @@ This repository showcases a simplified demonstration of the OID4VCI (OpenID for 
 ### Prerequisites
 
 - Sphereon Wallet App on your mobile device
-- Docker + Docker Compose
-- Ngrok Account (free tier is okay)
+- Docker Compose (default) or another [Compose engine](demo/README.md)
+- An enrolled zrok CLI (default), or an ngrok account
 
 ### Steps to Run the Demo
 
-First, you'll have to get your authtoken from ngrok. Note this value down.
-
 ```shell
-cd oid4vc/demo
-docker-compose build
-echo "NGROK_AUTHTOKEN=<PASTE YOUR AUTHTOKEN HERE>" > .env
-docker-compose up
-docker-compose down -v  # Clean up
+cd oid4vc/demo/reference-as
+cp .env.example .env
+./zrok.sh up --build
+./zrok.sh down -v
 ```
 
-If you're using Apple Silicon, you may have to separately build the image with the appropriate platform flag (from the `demo` directory):
+For ngrok, set `NGROK_AUTHTOKEN` in `.env` and use `./ngrok.sh up --build` and
+`./ngrok.sh down -v` instead. Use the same script to start and stop a demo.
+
+See the [demo overview](demo/README.md) for both variants and their setup instructions.
+
+If you're using Apple Silicon, you may have to separately build the image with the appropriate platform flag (from `oid4vc`):
 
 ```sh
-DOCKER_DEFAULT_PLATFORM=linux/amd64 docker build -f docker/Dockerfile --tag oid4vc ../..
+DOCKER_DEFAULT_PLATFORM=linux/amd64 docker build -f docker/Dockerfile --tag oid4vc .
 ```
 
 ### Demo Flow
