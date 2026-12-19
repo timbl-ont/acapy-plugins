@@ -317,9 +317,9 @@ class SdJwtCredIssueProcessor(Issuer, CredVerifier, PresVerifier):
         context: AdminRequestContext = profile.context
         config = Config.from_settings(context.settings)
 
-        # Use the client_id (did:jwk) saved on the presentation record as the
-        # expected KB-JWT audience.  The JAR sets client_id = jwk.did so Credo
-        # puts that DID – not the HTTP endpoint URL – in the KB-JWT 'aud' claim.
+        # The wallet puts the request's client_id in the KB-JWT 'aud' claim, so
+        # expect the client_id saved on the presentation record: x509_san_dns:<dns>
+        # when an X.509 verifier identity is registered, otherwise the did:jwk.
         expected_aud = getattr(presentation_record, "client_id", None) or config.endpoint
 
         result = await sd_jwt_verify(

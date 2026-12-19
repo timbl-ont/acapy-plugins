@@ -4,7 +4,7 @@ import path from "node:path";
 import { execFile } from "node:child_process";
 import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { randomBytes } from "node:crypto";
+import { ECDH, randomBytes } from "node:crypto";
 import { promisify } from "node:util";
 
 import {
@@ -849,6 +849,67 @@ async function initializeSdJwtSigningKey() {
   }
 }
 
+// did:jwk of a P-256 wallet key, from its multikey ("z" + base58btc(0x8024 + compressed point)).
+// The issuer signs with a did:jwk verification method; for a key created through
+// /wallet/keys it finds the key from the public JWK in the DID.
+const BASE58_ALPHABET = "123456789ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz";
+function p256MultikeyToDidJwk(multikey) {
+  if (!multikey.startsWith("z")) {
+    throw new Error(`Multikey is not base58btc ("z" prefix): ${multikey}`);
+  }
+  let n = 0n;
+  for (const c of multikey.slice(1)) {
+    const digit = BASE58_ALPHABET.indexOf(c);
+    if (digit < 0) {
+      throw new Error(`Invalid base58 character "${c}" in multikey: ${multikey}`);
+    }
+    n = n * 58n + BigInt(digit);
+  }
+  const bytes = Buffer.from(n.toString(16).padStart(70, "0"), "hex");
+  if (bytes[0] !== 0x80 || bytes[1] !== 0x24 || bytes.length !== 35) {
+    throw new Error(`Not a P-256 multikey: ${multikey}`);
+  }
+  const point = ECDH.convertKey(bytes.subarray(2), "prime256v1", undefined, undefined, "uncompressed");
+  const jwk = {
+    crv: "P-256",
+    kty: "EC",
+    x: point.subarray(1, 33).toString("base64url"),
+    y: point.subarray(33).toString("base64url"),
+  };
+  return "did:jwk:" + Buffer.from(JSON.stringify(jwk)).toString("base64url");
+}
+
+// OID4VP verifier identity. Without one the issuer signs presentation requests with a
+// did:jwk (kid header), which wallets that only accept x5c-signed requests (Multipaz) treat
+// as unsigned: they ignore client_id and put "web-origin:" in the KB-JWT aud.
+// With it, requests carry the certificate as x5c and client_id = x509_san_dns:<issuer host>.
+// The identity is per tenant, so it applies to every presentation type of the demo.
+async function initializeVerifierIdentity() {
+  try {
+    const dnsName = new URL(ISSUER_NGROK_URL).hostname;
+    const { multikey } = await postAdminApi(token, "/wallet/keys", { alg: "p256" });
+    const { csr } = await postAdminApi(token, "/x509/csr", {
+      multikey,
+      subject: {
+        common_name: "ACA-Py OID4VC Demo Verifier (TEST ONLY)",
+        organization: "ACA-Py OID4VC Demo",
+        country: "CA",
+      },
+    });
+    // x509_san_dns: the dNSName SAN must equal the client_id and the response_uri host.
+    const certificate = await issueDemoCertificate(csr, [`subjectAltName = DNS:${dnsName}`], 365);
+    await postAdminApi(token, "/oid4vp/x509-identity", {
+      // Leaf only: the x5c of a request must not include the trust anchor (the demo IACA).
+      cert_chain_pem: certificate,
+      verification_method: `${p256MultikeyToDidJwk(multikey)}#0`,
+      client_id: dnsName,
+    });
+    logger.info(`Registered OID4VP verifier identity: x509_san_dns:${dnsName}`);
+  } catch (err) {
+    logger.error(`OID4VP verifier identity initialization failed: ${err.message}`);
+  }
+}
+
 // Creates each issuance option's supported credential and, except for mDL, its status list.
 // An option whose signer is missing or whose setup fails stays unset and is rejected on issue.
 async function initializeCredentialConfigurations() {
@@ -912,6 +973,7 @@ export async function initialize() {
   await initializeSigningDid();
   await initializeMdocSigningKey();
   await initializeSdJwtSigningKey();
+  await initializeVerifierIdentity();
   await initializeKeyAttestation();
   await initializeCredentialConfigurations();
 

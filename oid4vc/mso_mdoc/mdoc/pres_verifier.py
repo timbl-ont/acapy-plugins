@@ -30,6 +30,10 @@ async def _get_oid4vp_verification_params(
 ) -> tuple[str, str, str]:
     """Get OID4VP verification parameters.
 
+    The wallet's DeviceAuth signs a SessionTranscript built from the request's
+    client_id, nonce and response_uri, so these must match the request object
+    exactly (see oid4vc.public_routes.verification.get_request).
+
     Args:
         profile: The profile
         presentation_record: The presentation record
@@ -40,10 +44,12 @@ async def _get_oid4vp_verification_params(
     nonce = presentation_record.nonce
     config = Config.from_settings(profile.settings)
 
-    async with profile.session() as session:
-        jwk = await retrieve_or_create_did_jwk(session)
-
-    client_id = jwk.did
+    # The client_id sent in the request: x509_san_dns:<dns> when an X.509
+    # verifier identity is registered, otherwise the did:jwk.
+    client_id = presentation_record.client_id
+    if not client_id:
+        async with profile.session() as session:
+            client_id = (await retrieve_or_create_did_jwk(session)).did
 
     wallet_id = (
         profile.settings.get("wallet.id")
@@ -51,9 +57,9 @@ async def _get_oid4vp_verification_params(
         else None
     )
     subpath = f"/tenant/{wallet_id}" if wallet_id else ""
+    oid4vp_base = config.oid4vp_endpoint or config.endpoint
     response_uri = (
-        f"{config.endpoint}{subpath}/oid4vp/response/"
-        f"{presentation_record.presentation_id}"
+        f"{oid4vp_base}{subpath}/oid4vp/response/{presentation_record.presentation_id}"
     )
 
     return nonce, client_id, response_uri
@@ -259,11 +265,11 @@ class MsoMdocPresVerifier(PresVerifier):
                     trust_anchor_registry,
                 )
 
-                # Per ISO 18013-5, deviceSigned is optional (marked with '?' in
-                # the CDDL).  For OID4VP web-wallet flows a device key binding
-                # round-trip is not performed, so device_authentication will not
-                # be VALID.  Issuer authentication is sufficient to trust that
-                # the credential was issued by a known authority.
+                # Both are required. Issuer authentication proves who issued the
+                # mdoc; device authentication (OID4VP Appendix B) proves the holder
+                # signed this response for this request's nonce, client_id and
+                # response_uri. Without it a copied or replayed IssuerSigned mdoc
+                # would be accepted, so INVALID and UNCHECKED both fail.
                 issuer_ok = (
                     verified_data.issuer_authentication
                     == isomdl_uniffi.AuthenticationStatus.VALID
@@ -273,14 +279,7 @@ class MsoMdocPresVerifier(PresVerifier):
                     == isomdl_uniffi.AuthenticationStatus.VALID
                 )
 
-                if issuer_ok:
-                    if not device_ok:
-                        LOGGER.info(
-                            "Device authentication not present/valid (issuer-only "
-                            "OID4VP presentation — deviceSigned is optional per "
-                            "ISO 18013-5): Device=%s",
-                            verified_data.device_authentication,
-                        )
+                if issuer_ok and device_ok:
                     try:
                         claims = extract_verified_claims(verified_data.verified_response)
                     except Exception as e:
@@ -326,6 +325,11 @@ class MsoMdocPresVerifier(PresVerifier):
                         verified=False,
                         payload={
                             "error": verified_data.errors,
+                            "reason": (
+                                "device authentication failed"
+                                if issuer_ok
+                                else "issuer authentication failed"
+                            ),
                             "issuer_auth": str(verified_data.issuer_authentication),
                             "device_auth": str(verified_data.device_authentication),
                             "claims": claims,

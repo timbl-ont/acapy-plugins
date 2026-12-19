@@ -8,7 +8,7 @@ import QRCode from "qrcode-svg";
 
 import path from "node:path";
 
-import { logger, API_BASE_URL, API_KEY } from "./config.js";
+import { logger, API_BASE_URL, API_KEY, iaca_certificate_pem } from "./config.js";
 import { initialize } from "./init.js";
 
 import { fileURLToPath } from 'url';
@@ -781,7 +781,7 @@ function handleEvents(event_type, req, res) {
   let state = ""
 
   // When we receive an event
-  events.on(`${event_type}-${req.params.id}`, (data) => {
+  const eventHandler = (data) => {
 
     // Send messages verbatim
     if (data.type == "message") {
@@ -790,7 +790,7 @@ function handleEvents(event_type, req, res) {
     }
     // Debug messages get special formatting
     if (data.type == "debug-message") {
-      res.write(`event: message\ndata: <div style="text-indent: -1rem; padding-left: 1rem;">&gt; ${data.message}: ${JSON.stringify(data.data)}</div>\n\n`);
+      res.write(`event: message\ndata: <div style="text-indent: -1rem; padding-left: 1rem;">&gt; ${data.message}: ${escapeHtml(JSON.stringify(data.data))}</div>\n\n`);
     }
 
     // Webhooks mean that ACA-Py sent us data regarding presentations or credential issuance
@@ -798,7 +798,7 @@ function handleEvents(event_type, req, res) {
 
       // Log it for debugging
       logger.trace(JSON.stringify(data, null, 2));
-      res.write(`event: message\ndata: <div style="text-indent: -1rem; padding-left: 1rem;">&gt; Webhook data: ${JSON.stringify(data.data)}</div>\n\n`);
+      res.write(`event: message\ndata: <div style="text-indent: -1rem; padding-left: 1rem;">&gt; Webhook data: ${escapeHtml(JSON.stringify(data.data))}</div>\n\n`);
 
       // Grab the state
       state = data?.data?.state;
@@ -821,7 +821,7 @@ function handleEvents(event_type, req, res) {
         }
       }
     }
-    res.write(`event: debug\ndata: ${JSON.stringify(data)}\n\n`);
+    res.write(`event: debug\ndata: ${escapeHtml(JSON.stringify(data))}\n\n`);
 
     // For OID4VCI: when we receive a "qrcode" message, generate a code and send it to the browser
     if ("qrcode" in data) {
@@ -837,9 +837,12 @@ function handleEvents(event_type, req, res) {
       logger.debug(data.qrcode);
       res.write(`event: qrcode\ndata: ${qrcode.svg().replace(/\r?\n|\r/g, " ")}\n\n`);
     }
-  });
+  };
+
+  events.on(`${event_type}-${req.params.id}`, eventHandler);
 
   res.on("close", () => {
+    events.off(`${event_type}-${req.params.id}`, eventHandler);
     res.end();
   });
 }
@@ -857,6 +860,13 @@ function handleEvents(event_type, req, res) {
 // Render main app
 app.get("/", (req, res) => {
   res.render("index", {"registrationId": uuidv4()});
+});
+
+// TEST-ONLY demo IACA root: the trust anchor for the demo's mDL, SD-JWT (x5c) and
+// OID4VP verifier certificates. Wallets import it to trust the demo as issuer and verifier.
+app.get("/iaca.pem", (req, res) => {
+  res.attachment("acapy-oid4vc-demo-iaca.pem");
+  res.send(iaca_certificate_pem);
 });
 
 // Credential Info route
@@ -1034,11 +1044,11 @@ app.post("/issue", (req, res, next) => {
       logger.trace(JSON.stringify(req.body));
       if (req.path == "/webhook/topic/oid4vci/") {
         // If there's no exchange ID, we can't look up the request
-        if (!req.body.exchange_id) return;
+        if (!req.body.exchange_id) { res.sendStatus(200); return; }
 
         // Check to see if this belongs to us
         let exchange = exchangeCache.get(req.body.exchange_id);
-        if (!exchange) return;
+        if (!exchange) { res.sendStatus(200); return; }
 
         // Dispatch event
         events.emit(`issuance-${exchange.registrationId}`, {type: "webhook", path: req.path, data: req.body});
@@ -1046,15 +1056,16 @@ app.post("/issue", (req, res, next) => {
       if (req.path == "/webhook/topic/oid4vp/") {
         // Look up by pres_def_id or dcql_query_id
         const lookupId = req.body.pres_def_id || req.body.dcql_query_id;
-        if (!lookupId) return;
+        if (!lookupId) { res.sendStatus(200); return; }
 
         // Check to see if this belongs to us
         let exchange = presentationCache.get(lookupId);
-        if (!exchange) return;
+        if (!exchange) { res.sendStatus(200); return; }
 
         // Dispatch event
         events.emit(`presentation-${exchange.presentationId}`, {type: "webhook", path: req.path, data: req.body});
       }
+      res.sendStatus(200);
     });
 
   app.listen(3000, () => {

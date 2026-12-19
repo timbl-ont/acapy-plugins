@@ -22,5 +22,11 @@
 		hx-swap="innerhtml"
 		class="w3-bar-item w3-button w3-hover-white <%= locals.page=='credential-info' ? 'w3-pale-green' : '' %>"
 		>Credential Info</button>
+<a
+		href="/iaca.pem"
+		download
+		class="w3-bar-item w3-button w3-hover-white"
+		title="Test-only root for the demo's issuer and verifier certificates: add it to the wallet as an issuer and reader trust anchor"
+		>Download Test IACA</a>
 <span class="w3-bar-item w3-small w3-text-grey" title="Authorization server used for issuance">
 		Auth server: <%= locals.authServer || 'reference' %></span>
